@@ -305,3 +305,25 @@ test("an amended commit counts from when I committed it; GitHub's rebase does no
   assert.deepEqual(waitingReasons(pr({ commits: commit({ login: me }), latestOpinionatedReviews: { nodes: [review] } }), me), []);
   assert.equal(waitingReasons(pr({ commits: commit({ login: "web-flow" }), latestOpinionatedReviews: { nodes: [review] } }), me).length, 1);
 });
+
+test("an approval with a written request counts as a new comment", () => {
+  const ok = { author: user("axel"), state: "APPROVED", submittedAt: "2026-12-06T00:00:00Z", url: "u", body: "Fixa namnet innan merge" };
+  assert.equal(waitingReasons(pr({ reviews: { nodes: [ok] }, latestOpinionatedReviews: { nodes: [ok] } }), me)[0].text, "1 ny kommentar från axel");
+});
+
+test("a failing source turns its tabs and the favicon grey, never green", () => {
+  const html = renderPage({ github: { error: "GitHub svarade 401" }, linear: { data: { issues: [] }, fetchedAt: "2026-12-01T00:00:00Z" } });
+  assert.match(html, /class="tab unknown active"/);
+  assert.match(html, /class="tab green" href="\?tab=linear"/);
+  assert.ok(html.includes(encodeURIComponent("#9ca3af")));
+});
+
+test("a PR that is both approved and waiting on me counts once in the title", () => {
+  const p = { repo: "o/r", number: 1, title: "T", url: "https://github.com/o/r/pull/1", author: me, isDraft: false, updatedAt: null };
+  const html = renderPage({
+    github: { data: { waitingOnMe: [{ ...p, reasons: [] }], approvedNotMerged: [{ ...p, approvedBy: [], checks: null }], reviewRequested: [] }, fetchedAt: "2026-12-01T00:00:00Z" },
+    linear: {},
+  }, Date.now(), "approved");
+  assert.match(html, /<title>\(1\) Status<\/title>/);
+  assert.match(html, /chip ok">Godkänd</);
+});

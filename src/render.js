@@ -26,7 +26,7 @@ function ago(iso, now) {
   return `${d} d sedan`;
 }
 
-// 0 green, 1–3 yellow, 4–7 orange, 8+ red; null (never fetched) grey.
+// 0 green, 1–3 yellow, 4–7 orange, 8+ red; null (never fetched or failing) grey.
 function level(count) {
   if (count === null) return "unknown";
   if (count === 0) return "green";
@@ -35,7 +35,8 @@ function level(count) {
   return "red";
 }
 
-const LEVEL_ORDER = ["unknown", "green", "yellow", "orange", "red"];
+// Grey ranks above green so the favicon never says all-clear while a source is down.
+const LEVEL_ORDER = ["green", "unknown", "yellow", "orange", "red"];
 const LEVEL_COLOR = { unknown: "#9ca3af", green: "#16a34a", yellow: "#eab308", orange: "#f97316", red: "#dc2626" };
 
 function link(url, text) {
@@ -97,7 +98,7 @@ function tabs(state, now) {
       rows: (ghData.approvedNotMerged || []).map((pr) => {
         const check = CHECKS[pr.checks];
         const chips = [
-          chip(`Godkänd av ${pr.approvedBy.join(", ")}`, "ok"),
+          chip(pr.approvedBy.length ? `Godkänd av ${pr.approvedBy.join(", ")}` : "Godkänd", "ok"),
           pr.conflicting ? chip("Konflikt", "bad") : "",
           check ? chip(check[0], check[1]) : "",
         ].join("");
@@ -132,7 +133,7 @@ function tabs(state, now) {
     },
   ].map((t) => {
     const count = t.source.fetchedAt ? t.rows.length : null;
-    return { ...t, count, level: level(count) };
+    return { ...t, count, level: t.source.error ? "unknown" : level(count) };
   });
 }
 
@@ -162,7 +163,10 @@ function renderPage(state, now = Date.now(), activeId = "mine") {
   const all = tabs(state, now);
   const active = all.find((t) => t.id === activeId) || all[0];
   const worst = all.map((t) => t.level).sort((a, b) => LEVEL_ORDER.indexOf(a) - LEVEL_ORDER.indexOf(b)).at(-1);
-  const total = all.reduce((sum, t) => sum + (t.count || 0), 0);
+  // A PR can be both approved and waiting on me; count it once in the title.
+  const ghData = (state.github || {}).data || {};
+  const prUrls = new Set([...(ghData.waitingOnMe || []), ...(ghData.approvedNotMerged || []), ...(ghData.reviewRequested || [])].map((pr) => pr.url));
+  const total = prUrls.size + ((state.linear || {}).data?.issues || []).length;
   const gh = state.github || {};
   const lin = state.linear || {};
 
@@ -188,10 +192,11 @@ function renderPage(state, now = Date.now(), activeId = "mine") {
   :root {
     color-scheme: light dark;
     --bg: #f6f7f9; --card: #fff; --text: #111827; --muted: #6b7280; --line: #e5e7eb; --link: #1d4ed8;
+    --yellow-text: #a16207;
     --green: ${LEVEL_COLOR.green}; --yellow: ${LEVEL_COLOR.yellow}; --orange: ${LEVEL_COLOR.orange}; --red: ${LEVEL_COLOR.red}; --unknown: ${LEVEL_COLOR.unknown};
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #0f1115; --card: #171a21; --text: #e5e7eb; --muted: #9ca3af; --line: #262b35; --link: #93b4ff; }
+    :root { --bg: #0f1115; --card: #171a21; --text: #e5e7eb; --muted: #9ca3af; --line: #262b35; --link: #93b4ff; --yellow-text: var(--yellow); }
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -205,10 +210,10 @@ function renderPage(state, now = Date.now(), activeId = "mine") {
   .tab { display: flex; flex-direction: column; gap: 2px; padding: 14px 16px; background: var(--card); border: 1px solid var(--line); border-top: 4px solid var(--c); border-radius: 10px; color: var(--text); text-decoration: none; transition: border-color .15s; }
   .tab:hover { border-color: var(--c); border-top-color: var(--c); }
   .tab.active { border-color: var(--c); box-shadow: 0 0 0 1px var(--c) inset; }
-  .tab-count { font-size: 28px; font-weight: 650; line-height: 1.1; color: var(--c); font-variant-numeric: tabular-nums; }
+  .tab-count { font-size: 28px; font-weight: 650; line-height: 1.1; color: var(--ct, var(--c)); font-variant-numeric: tabular-nums; }
   .tab-label { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--c); flex: none; }
-  .green { --c: var(--green); } .yellow { --c: var(--yellow); } .orange { --c: var(--orange); } .red { --c: var(--red); } .unknown { --c: var(--unknown); }
+  .green { --c: var(--green); } .yellow { --c: var(--yellow); --ct: var(--yellow-text); } .orange { --c: var(--orange); } .red { --c: var(--red); } .unknown { --c: var(--unknown); }
   main { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 0; }
   main h2 { padding: 8px 18px 0; }
   .list { list-style: none; margin: 0; padding: 0; }

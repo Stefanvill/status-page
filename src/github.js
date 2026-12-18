@@ -95,6 +95,7 @@ function summarize(pr) {
     author: pr.author ? pr.author.login : "ghost",
     isDraft: pr.isDraft,
     updatedAt: pr.updatedAt,
+    reviewDecision: pr.reviewDecision,
   };
 }
 
@@ -183,7 +184,8 @@ function waitingReasons(pr, me) {
 
   const reviewBodies = pr.reviews.nodes
     .filter((r) => r.state !== "PENDING" && r.submittedAt)
-    .filter((r) => r.state === "COMMENTED" && r.body)
+    // CHANGES_REQUESTED already has its own reason; an approval can still ask for something.
+    .filter((r) => (r.state === "COMMENTED" || r.state === "APPROVED") && r.body)
     .map((r) => ({ author: r.author, createdAt: r.submittedAt, url: r.url }));
   const newComments = [...pr.comments.nodes, ...reviewBodies]
     .filter((c) => isOther(c.author, me) && c.createdAt > myLast)
@@ -238,7 +240,7 @@ async function fetchGithub({ token, login, orgs = [] }, fetchImpl = fetch) {
       conflicting: pr.mergeable === "CONFLICTING",
       checks: pr.commits.nodes.at(-1)?.commit.statusCheckRollup?.state || null,
     }))
-    .filter((pr) => pr.approvedBy.length);
+    .filter((pr) => pr.approvedBy.length || pr.reviewDecision === "APPROVED");
 
   return {
     reviewRequested,
