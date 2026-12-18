@@ -1,0 +1,187 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { waitingReasons, fetchGithub } = require("../src/github");
+const { buildFilter, fetchLinear } = require("../src/linear");
+const { renderPage, safeUrl } = require("../src/render");
+const { authorized, loadConfig, createServer } = require("../src/server");
+
+const me = "Stefanvill";
+const user = (login) => ({ __typename: "User", login });
+const bot = (login) => ({ __typename: "Bot", login });
+
+function pr(overrides = {}) {
+  return {
+    number: 1,
+    title: "T",
+    url: "https://github.com/o/r/pull/1",
+    isDraft: false,
+    createdAt: "2026-12-01T00:00:00Z",
+    updatedAt: "2026-12-10T00:00:00Z",
+    repository: { nameWithOwner: "o/r" },
+    author: user(me),
+    reviewDecision: null,
+    commits: { nodes: [{ commit: { committedDate: "2026-12-05T00:00:00Z" } }] },
+    comments: { nodes: [] },
+    latestReviews: { nodes: [] },
+    reviewThreads: { nodes: [] },
+    ...overrides,
+  };
+}
+
+test("a PR nobody has touched is not waiting on me", () => {
+  assert.deepEqual(waitingReasons(pr(), me), []);
+});
+
+test("changes requested after my last commit is waiting on me", () => {
+  const r = waitingReasons(
+    pr({ latestReviews: { nodes: [{ author: user("axel"), state: "CHANGES_REQUESTED", submittedAt: "2026-12-06T00:00:00Z", url: "u" }] } }),
+    me,
+  );
+  assert.equal(r.length, 1);
+  assert.match(r[0].text, /axel begärde ändringar/);
+});
+
+test("changes requested before my newest commit is not waiting on me", () => {
+  const r = waitingReasons(
+    pr({ latestReviews: { nodes: [{ author: user("axel"), state: "CHANGES_REQUESTED", submittedAt: "2026-12-04T00:00:00Z", url: "u" }] } }),
+    me,
+  );
+  assert.deepEqual(r, []);
+});
+
+test("unresolved thread with the last word from someone else is waiting; my reply clears it", () => {
+  const thread = (author) => ({ isResolved: false, comments: { nodes: [{ author, createdAt: "2026-12-06T00:00:00Z", url: "t" }] } });
+  assert.match(waitingReasons(pr({ reviewThreads: { nodes: [thread(user("axel"))] } }), me)[0].text, /1 olöst tråd/);
+  assert.deepEqual(waitingReasons(pr({ reviewThreads: { nodes: [thread(user(me))] } }), me), []);
+  assert.deepEqual(waitingReasons(pr({ reviewThreads: { nodes: [{ ...thread(user("axel")), isResolved: true }] } }), me), []);
+});
+
+test("new comments count only from humans after my last activity", () => {
+  const comments = [
+    { author: user("axel"), createdAt: "2026-12-04T00:00:00Z", url: "a" }, // before my commit
+    { author: bot("sentry"), createdAt: "2026-12-07T00:00:00Z", url: "b" },
+    { author: user("cecilia"), createdAt: "2026-12-07T00:00:00Z", url: "c" },
+  ];
+  const r = waitingReasons(pr({ comments: { nodes: comments } }), me);
+  assert.equal(r.length, 1);
+  assert.equal(r[0].text, "1 ny kommentar från cecilia");
+  assert.equal(r[0].url, "c");
+
+  const answered = [...comments, { author: user(me), createdAt: "2026-12-08T00:00:00Z", url: "d" }];
+  assert.deepEqual(waitingReasons(pr({ comments: { nodes: answered } }), me), []);
+});
+
+test("an approved, non-draft PR is waiting on me to merge", () => {
+  const reviews = { nodes: [{ author: user("axel"), state: "APPROVED", submittedAt: "2026-12-06T00:00:00Z", url: "u" }] };
+  assert.match(waitingReasons(pr({ reviewDecision: "APPROVED", latestReviews: reviews }), me)[0].text, /redo att mergas/);
+  assert.deepEqual(waitingReasons(pr({ reviewDecision: "APPROVED", isDraft: true, latestReviews: reviews }), me), []);
+});
+
+test("deleted users (null author) do not crash", () => {
+  const r = waitingReasons(pr({ comments: { nodes: [{ author: null, createdAt: "2026-12-09T00:00:00Z", url: "x" }] } }), me);
+  assert.deepEqual(r, []);
+});
+
+test("fetchGithub builds the search queries and splits the lists", async () => {
+  const queries = [];
+  const fakeFetch = async (_url, opts) => {
+    const { variables } = JSON.parse(opts.body);
+    queries.push(variables.q);
+    const isMine = variables.q.includes("author:");
+    const nodes = isMine
+      ? [pr({ number: 2, comments: { nodes: [{ author: user("axel"), createdAt: "2026-12-09T00:00:00Z", url: "c" }] } }), pr({ number: 3 }), {}]
+      : [pr({ number: 9, author: user("axel") }), {}];
+    return { ok: true, json: async () => ({ data: { search: { nodes } } }) };
+  };
+  const out = await fetchGithub({ token: "t", login: me, orgs: ["Dryft-Technologies"] }, fakeFetch);
+  assert.ok(queries.some((q) => q.includes("review-requested:Stefanvill") && q.includes("org:Dryft-Technologies")));
+  assert.deepEqual(out.reviewRequested.map((p) => p.number), [9]);
+  assert.deepEqual(out.waitingOnMe.map((p) => p.number), [2]);
+});
+
+test("fetchGithub surfaces GraphQL errors", async () => {
+  const fakeFetch = async () => ({ ok: true, json: async () => ({ errors: [{ message: "Bad credentials" }] }) });
+  await assert.rejects(fetchGithub({ token: "t", login: me }, fakeFetch), /Bad credentials/);
+});
+
+test("Linear filter: team + state, and people when given", () => {
+  assert.deepEqual(buildFilter({ teamKey: "PRA", stateName: "S", people: [] }), {
+    team: { key: { eq: "PRA" } },
+    state: { name: { eq: "S" } },
+  });
+  assert.deepEqual(buildFilter({ teamKey: "PRA", stateName: "S", people: ["c@x.se"] }).or, [
+    { creator: { email: { in: ["c@x.se"] } } },
+    { assignee: { email: { in: ["c@x.se"] } } },
+  ]);
+});
+
+test("fetchLinear maps issues and keeps only GitHub PR attachments", async () => {
+  const fakeFetch = async (_url, opts) => {
+    assert.equal(opts.headers.Authorization, "key");
+    return {
+      ok: true,
+      json: async () => ({
+        data: {
+          issues: {
+            nodes: [{
+              identifier: "PRA-1", title: "X", url: "https://linear.app/x", updatedAt: "2026-12-01T00:00:00Z",
+              state: { name: "S" }, creator: { name: "Cecilia" }, assignee: null,
+              attachments: { nodes: [
+                { title: "PR", url: "https://github.com/o/r/pull/5", sourceType: "github" },
+                { title: "Slack", url: "https://slack.com/x", sourceType: "slack" },
+              ] },
+            }],
+          },
+        },
+      }),
+    };
+  };
+  const out = await fetchLinear({ apiKey: "key", teamKey: "PRA", stateName: "S" }, fakeFetch);
+  assert.equal(out[0].creator, "Cecilia");
+  assert.equal(out[0].assignee, null);
+  assert.deepEqual(out[0].pullRequests, [{ title: "PR", url: "https://github.com/o/r/pull/5" }]);
+});
+
+test("render escapes titles and refuses non-http links", () => {
+  const html = renderPage({
+    github: { data: { reviewRequested: [{ repo: "o/r", number: 1, title: "<script>alert(1)</script>", url: "javascript:alert(1)", author: "a", isDraft: false, updatedAt: null }], waitingOnMe: [] }, fetchedAt: "2026-12-01T00:00:00Z" },
+    linear: { error: "Linear svarade 401" },
+  });
+  assert.ok(!html.includes("<script>alert"));
+  assert.ok(html.includes("&lt;script&gt;"));
+  assert.ok(!html.includes("javascript:"));
+  assert.ok(html.includes("Kunde inte hämta: Linear svarade 401"));
+  assert.equal(safeUrl("https://ok"), "https://ok");
+});
+
+test("basic auth", () => {
+  const h = (s) => "Basic " + Buffer.from(s).toString("base64");
+  assert.equal(authorized(h("x:secret"), "secret"), true);
+  assert.equal(authorized(h(":secret"), "secret"), true);
+  assert.equal(authorized(h("x:wrong"), "secret"), false);
+  assert.equal(authorized(h("secret"), "secret"), false);
+  assert.equal(authorized(undefined, "secret"), false);
+  assert.equal(authorized("Bearer secret", "secret"), false);
+});
+
+test("config reports every missing variable", () => {
+  const { missing } = loadConfig({});
+  assert.deepEqual(missing, ["STATUS_PASSWORD", "GITHUB_TOKEN", "GITHUB_LOGIN", "LINEAR_API_KEY", "LINEAR_TEAM_KEY", "LINEAR_STATE_NAME"]);
+  assert.equal(loadConfig({ REFRESH_SECONDS: "1" }).config.refreshSeconds, 30);
+});
+
+test("server: healthz is open, the page needs the password", async () => {
+  const { config } = loadConfig({ STATUS_PASSWORD: "pw" });
+  const server = createServer(config, { github: {}, linear: {} });
+  await new Promise((r) => server.listen(0, r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    assert.equal((await fetch(`${base}/healthz`)).status, 200);
+    assert.equal((await fetch(`${base}/`)).status, 401);
+    const ok = await fetch(`${base}/`, { headers: { Authorization: "Basic " + Buffer.from("u:pw").toString("base64") } });
+    assert.equal(ok.status, 200);
+    assert.match(await ok.text(), /Väntar på mitt svar/);
+  } finally {
+    server.close();
+  }
+});

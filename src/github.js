@@ -1,0 +1,170 @@
+// Fetches the two GitHub lists: PRs where my review is requested, and my own
+// PRs where someone else has acted since I last did.
+
+const GITHUB_GRAPHQL = "https://api.github.com/graphql";
+
+const PR_FIELDS = `
+  number
+  title
+  url
+  isDraft
+  createdAt
+  updatedAt
+  repository { nameWithOwner }
+  author { login }
+  reviewDecision
+`;
+
+const REVIEW_REQUESTED_QUERY = `
+query($q: String!) {
+  search(query: $q, type: ISSUE, first: 100) {
+    nodes { ... on PullRequest { ${PR_FIELDS} } }
+  }
+}`;
+
+const MY_PRS_QUERY = `
+query($q: String!) {
+  search(query: $q, type: ISSUE, first: 50) {
+    nodes {
+      ... on PullRequest {
+        ${PR_FIELDS}
+        commits(last: 1) { nodes { commit { committedDate } } }
+        comments(last: 20) {
+          nodes { author { __typename login } createdAt url }
+        }
+        latestReviews(first: 20) {
+          nodes { author { __typename login } state submittedAt url }
+        }
+        reviewThreads(first: 100) {
+          nodes {
+            isResolved
+            comments(last: 1) {
+              nodes { author { __typename login } createdAt url }
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+async function graphql(token, query, variables, fetchImpl = fetch) {
+  const res = await fetchImpl(GITHUB_GRAPHQL, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      "User-Agent": "status-page",
+    },
+    body: JSON.stringify({ query, variables }),
+  });
+  if (!res.ok) {
+    throw new Error(`GitHub svarade ${res.status}`);
+  }
+  const body = await res.json();
+  if (body.errors && body.errors.length) {
+    throw new Error(`GitHub: ${body.errors.map((e) => e.message).join("; ")}`);
+  }
+  return body.data;
+}
+
+function isOther(author, me) {
+  if (!author) return false; // deleted ("ghost") user
+  if (author.__typename === "Bot") return false;
+  return author.login.toLowerCase() !== me.toLowerCase();
+}
+
+function summarize(pr) {
+  return {
+    repo: pr.repository.nameWithOwner,
+    number: pr.number,
+    title: pr.title,
+    url: pr.url,
+    author: pr.author ? pr.author.login : "ghost",
+    isDraft: pr.isDraft,
+    updatedAt: pr.updatedAt,
+  };
+}
+
+// Why a PR of mine is waiting for me, or [] when the ball is not in my court.
+// "Since I last acted" = after my latest commit, comment or thread reply.
+function waitingReasons(pr, me) {
+  const mine = (a) => a && a.login.toLowerCase() === me.toLowerCase();
+  const times = [];
+  const lastCommit = pr.commits.nodes[0];
+  if (lastCommit) times.push(lastCommit.commit.committedDate);
+  for (const c of pr.comments.nodes) if (mine(c.author)) times.push(c.createdAt);
+  const myLast = times.sort().at(-1) || pr.createdAt;
+
+  const reasons = [];
+
+  const changes = pr.latestReviews.nodes.filter(
+    (r) => r.state === "CHANGES_REQUESTED" && isOther(r.author, me) && r.submittedAt > myLast,
+  );
+  for (const r of changes) {
+    reasons.push({ text: `${r.author.login} begärde ändringar`, url: r.url, at: r.submittedAt });
+  }
+
+  const openThreads = pr.reviewThreads.nodes.filter((t) => {
+    if (t.isResolved) return false;
+    const last = t.comments.nodes[0];
+    return last && isOther(last.author, me);
+  });
+  if (openThreads.length) {
+    const last = openThreads
+      .map((t) => t.comments.nodes[0])
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .at(-1);
+    reasons.push({
+      text: `${openThreads.length} olöst${openThreads.length === 1 ? "" : "a"} tråd${openThreads.length === 1 ? "" : "ar"} väntar på svar`,
+      url: last.url,
+      at: last.createdAt,
+    });
+  }
+
+  const newComments = pr.comments.nodes.filter(
+    (c) => isOther(c.author, me) && c.createdAt > myLast,
+  );
+  if (newComments.length) {
+    const last = newComments.at(-1);
+    reasons.push({
+      text: `${newComments.length} ny${newComments.length === 1 ? "" : "a"} kommentar${newComments.length === 1 ? "" : "er"} från ${[...new Set(newComments.map((c) => c.author.login))].join(", ")}`,
+      url: last.url,
+      at: last.createdAt,
+    });
+  }
+
+  const approvals = pr.latestReviews.nodes.filter(
+    (r) => r.state === "APPROVED" && isOther(r.author, me),
+  );
+  if (approvals.length && pr.reviewDecision === "APPROVED" && !pr.isDraft) {
+    reasons.push({
+      text: `Godkänd av ${approvals.map((r) => r.author.login).join(", ")}, redo att mergas`,
+      url: pr.url,
+      at: approvals.map((r) => r.submittedAt).sort().at(-1),
+    });
+  }
+
+  return reasons;
+}
+
+async function fetchGithub({ token, login, orgs = [] }, fetchImpl = fetch) {
+  const scope = orgs.length ? " " + orgs.map((o) => `org:${o}`).join(" ") : "";
+  const base = `is:pr is:open archived:false${scope}`;
+
+  const [requested, mine] = await Promise.all([
+    graphql(token, REVIEW_REQUESTED_QUERY, { q: `${base} review-requested:${login} sort:updated-desc` }, fetchImpl),
+    graphql(token, MY_PRS_QUERY, { q: `${base} author:${login} sort:updated-desc` }, fetchImpl),
+  ]);
+
+  const reviewRequested = requested.search.nodes.filter((n) => n && n.number).map(summarize);
+
+  const waitingOnMe = mine.search.nodes
+    .filter((n) => n && n.number)
+    .map((pr) => ({ ...summarize(pr), reasons: waitingReasons(pr, login) }))
+    .filter((pr) => pr.reasons.length);
+
+  return { reviewRequested, waitingOnMe };
+}
+
+module.exports = { fetchGithub, waitingReasons };
