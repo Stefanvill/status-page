@@ -20,7 +20,7 @@ function pr(overrides = {}) {
     repository: { nameWithOwner: "o/r" },
     author: user(me),
     reviewDecision: null,
-    commits: { nodes: [{ commit: { committedDate: "2026-12-05T00:00:00Z" } }] },
+    commits: { nodes: [{ commit: { committedDate: "2026-12-05T00:00:00Z", author: { user: { login: me } } } }] },
     comments: { nodes: [] },
     latestReviews: { nodes: [] },
     reviewThreads: { nodes: [] },
@@ -123,6 +123,7 @@ test("fetchLinear maps issues and keeps only GitHub PR attachments", async () =>
       json: async () => ({
         data: {
           issues: {
+            pageInfo: { hasNextPage: true },
             nodes: [{
               identifier: "PRA-1", title: "X", url: "https://linear.app/x", updatedAt: "2026-12-01T00:00:00Z",
               state: { name: "S" }, creator: { name: "Cecilia" }, assignee: null,
@@ -136,7 +137,8 @@ test("fetchLinear maps issues and keeps only GitHub PR attachments", async () =>
       }),
     };
   };
-  const out = await fetchLinear({ apiKey: "key", teamKey: "PRA", stateName: "S" }, fakeFetch);
+  const { issues: out, truncated } = await fetchLinear({ apiKey: "key", teamKey: "PRA", stateName: "S" }, fakeFetch);
+  assert.equal(truncated, true);
   assert.equal(out[0].creator, "Cecilia");
   assert.equal(out[0].assignee, null);
   assert.deepEqual(out[0].pullRequests, [{ title: "PR", url: "https://github.com/o/r/pull/5" }]);
@@ -168,6 +170,7 @@ test("config reports every missing variable", () => {
   const { missing } = loadConfig({});
   assert.deepEqual(missing, ["STATUS_PASSWORD", "GITHUB_TOKEN", "GITHUB_LOGIN", "LINEAR_API_KEY", "LINEAR_TEAM_KEY", "LINEAR_STATE_NAME"]);
   assert.equal(loadConfig({ REFRESH_SECONDS: "1" }).config.refreshSeconds, 30);
+  assert.equal(loadConfig({ REFRESH_SECONDS: "3000000" }).config.refreshSeconds, 86400);
 });
 
 test("server: healthz is open, the page needs the password", async () => {
@@ -204,7 +207,7 @@ test("fetchGithub keeps the data when GitHub reports errors for single nodes", a
   try {
     const out = await fetchGithub({ token: "t", login: me }, fakeFetch);
     assert.deepEqual(out.reviewRequested.map((p) => p.number), [7]);
-    assert.equal(out.truncated, true);
+    assert.equal(out.reviewTruncated, false); // the null node was withheld, not cut
   } finally {
     console.error = err;
   }
@@ -225,4 +228,13 @@ test("non-numeric PORT and REFRESH_SECONDS fall back to defaults", () => {
   assert.equal(config.port, 3000);
   assert.equal(config.refreshSeconds, 120);
   assert.deepEqual(config.linear.people, ["cecilia@dryft.se"]);
+});
+
+test("a commit someone else pushed does not count as my answer", () => {
+  const commits = { nodes: [
+    { commit: { committedDate: "2026-12-05T00:00:00Z", author: { user: { login: me } } } },
+    { commit: { committedDate: "2026-12-08T00:00:00Z", author: { user: { login: "axel" } } } },
+  ] };
+  const review = { author: user("axel"), state: "CHANGES_REQUESTED", submittedAt: "2026-12-06T00:00:00Z", url: "u" };
+  assert.match(waitingReasons(pr({ commits, latestReviews: { nodes: [review] } }), me)[0].text, /begärde ändringar/);
 });

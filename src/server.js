@@ -17,7 +17,7 @@ function loadConfig(env = process.env) {
   const config = {
     port: number(env.PORT, 3000),
     password: env.STATUS_PASSWORD || "",
-    refreshSeconds: Math.max(30, number(env.REFRESH_SECONDS, 120)),
+    refreshSeconds: Math.min(86400, Math.max(30, number(env.REFRESH_SECONDS, 120))),
     github: {
       token: env.GITHUB_TOKEN || "",
       login: env.GITHUB_LOGIN || "",

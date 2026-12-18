@@ -26,7 +26,7 @@ function ago(iso, now) {
   return `${d} d sedan`;
 }
 
-function section(title, source, emptyText, rows, now) {
+function section(title, source, emptyText, rows, now, truncated) {
   const notes = [];
   if (source.error) {
     const stale = source.fetchedAt ? ` Visar data från ${ago(source.fetchedAt, now)}.` : "";
@@ -34,7 +34,7 @@ function section(title, source, emptyText, rows, now) {
   } else if (!source.fetchedAt) {
     notes.push(`<p class="empty">Hämtar…</p>`);
   }
-  if (source.data?.truncated) notes.push(`<p class="empty">Listan är avkortad, GitHub gav fler träffar än som visas.</p>`);
+  if (truncated) notes.push(`<p class="empty">Listan är avkortad, det finns fler träffar än som visas.</p>`);
   let list = "";
   if (rows.length) list = `<ul>${rows.join("")}</ul>`;
   else if (source.fetchedAt) list = `<p class="empty">${esc(emptyText)}</p>`;
@@ -67,7 +67,7 @@ function renderPage(state, now = Date.now()) {
     ),
   );
 
-  const linearRows = (lin.data || []).map(
+  const linearRows = (lin.data?.issues || []).map(
     (i) => `<li>
   <a href="${safeUrl(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.identifier)} ${esc(i.title)}</a>
   <span class="tag">${esc(i.state)}</span>
@@ -104,9 +104,9 @@ function renderPage(state, now = Date.now()) {
 <body>
 <h1>Status</h1>
 <div class="updated">GitHub hämtat ${esc(gh.fetchedAt ? ago(gh.fetchedAt, now) : "aldrig")} · Linear hämtat ${esc(lin.fetchedAt ? ago(lin.fetchedAt, now) : "aldrig")} · laddas om varje minut</div>
-${section("Väntar på mitt svar", gh, "Inget av dina PR:er väntar på dig.", waitingRows, now)}
-${section("Jag är begärd som granskare", gh, "Inga PR:er väntar på din granskning.", reviewRows, now)}
-${section(`Linear: ${state.linearTitle || "väntar på review"}`, lin, "Inga ärenden i den statusen.", linearRows, now)}
+${section("Väntar på mitt svar", gh, "Inget av dina PR:er väntar på dig.", waitingRows, now, gh.data?.mineTruncated)}
+${section("Jag är begärd som granskare", gh, "Inga PR:er väntar på din granskning.", reviewRows, now, gh.data?.reviewTruncated)}
+${section(`Linear: ${state.linearTitle || "väntar på review"}`, lin, "Inga ärenden i den statusen.", linearRows, now, lin.data?.truncated)}
 </body>
 </html>`;
 }

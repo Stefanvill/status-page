@@ -6,6 +6,7 @@ const LINEAR_GRAPHQL = "https://api.linear.app/graphql";
 const QUERY = `
 query($filter: IssueFilter!) {
   issues(filter: $filter, first: 100, orderBy: updatedAt) {
+    pageInfo { hasNextPage }
     nodes {
       identifier
       title
@@ -47,7 +48,8 @@ async function fetchLinear({ apiKey, teamKey, stateName, people = [] }, fetchImp
   if (body.errors && body.errors.length) {
     throw new Error(`Linear: ${body.errors.map((e) => e.message).join("; ")}`);
   }
-  return body.data.issues.nodes.map((i) => ({
+  const { pageInfo, nodes } = body.data.issues;
+  const issues = nodes.map((i) => ({
     identifier: i.identifier,
     title: i.title,
     url: i.url,
@@ -59,6 +61,7 @@ async function fetchLinear({ apiKey, teamKey, stateName, people = [] }, fetchImp
       .filter((a) => /github\.com\/.+\/pull\/\d+/.test(a.url))
       .map((a) => ({ title: a.title, url: a.url })),
   }));
+  return { issues, truncated: pageInfo.hasNextPage };
 }
 
 module.exports = { fetchLinear, buildFilter };

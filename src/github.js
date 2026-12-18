@@ -30,14 +30,14 @@ query($q: String!) {
     nodes {
       ... on PullRequest {
         ${PR_FIELDS}
-        commits(last: 1) { nodes { commit { committedDate } } }
+        commits(last: 20) { nodes { commit { committedDate author { user { login } } } } }
         comments(last: 50) {
           nodes { author { __typename login } createdAt url }
         }
         latestReviews(first: 20) {
           nodes { author { __typename login } state submittedAt url }
         }
-        reviewThreads(first: 100) {
+        reviewThreads(last: 100) {
           nodes {
             isResolved
             comments(last: 1) {
@@ -96,8 +96,9 @@ function summarize(pr) {
 function waitingReasons(pr, me) {
   const mine = (a) => a && a.login.toLowerCase() === me.toLowerCase();
   const times = [];
-  const lastCommit = pr.commits.nodes[0];
-  if (lastCommit) times.push(lastCommit.commit.committedDate);
+  for (const { commit } of pr.commits.nodes) {
+    if (mine(commit.author && commit.author.user)) times.push(commit.committedDate);
+  }
   for (const c of pr.comments.nodes) if (mine(c.author)) times.push(c.createdAt);
   for (const r of pr.latestReviews.nodes) if (mine(r.author)) times.push(r.submittedAt);
   for (const t of pr.reviewThreads.nodes) {
@@ -167,9 +168,13 @@ async function fetchGithub({ token, login, orgs = [] }, fetchImpl = fetch) {
     graphql(token, MY_PRS_QUERY, { q: `${base} author:${login} sort:updated-desc` }, fetchImpl),
   ]);
 
+  for (const data of [requested, mine]) {
+    if (!data.search) throw new Error("GitHub gav inget sökresultat");
+  }
   const prs = (search) => search.nodes.filter((n) => n && n.number);
   const reviewRequested = prs(requested.search).map(summarize);
   const myOpen = prs(mine.search);
+  const isCut = (search) => search.issueCount > search.nodes.length;
 
   const waitingOnMe = myOpen
     .map((pr) => ({ ...summarize(pr), reasons: waitingReasons(pr, login) }))
@@ -179,7 +184,8 @@ async function fetchGithub({ token, login, orgs = [] }, fetchImpl = fetch) {
     reviewRequested,
     waitingOnMe,
     // Search results are capped (100 / 50); say so instead of silently cutting.
-    truncated: requested.search.issueCount > reviewRequested.length || mine.search.issueCount > myOpen.length,
+    reviewTruncated: isCut(requested.search),
+    mineTruncated: isCut(mine.search),
   };
 }
 
