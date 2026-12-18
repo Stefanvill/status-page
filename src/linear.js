@@ -26,10 +26,10 @@ function buildFilter({ teamKey, stateName, people }) {
     state: { name: { eq: stateName } },
   };
   if (people.length) {
-    filter.or = [
-      { creator: { email: { in: people } } },
-      { assignee: { email: { in: people } } },
-    ];
+    filter.or = people.flatMap((email) => [
+      { creator: { email: { eqIgnoreCase: email } } },
+      { assignee: { email: { eqIgnoreCase: email } } },
+    ]);
   }
   return filter;
 }
@@ -58,7 +58,7 @@ async function fetchLinear({ apiKey, teamKey, stateName, people = [] }, fetchImp
     creator: i.creator ? i.creator.name : null,
     assignee: i.assignee ? i.assignee.name : null,
     pullRequests: i.attachments.nodes
-      .filter((a) => /github\.com\/.+\/pull\/\d+/.test(a.url))
+      .filter((a) => /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(a.url))
       .map((a) => ({ title: a.title, url: a.url })),
   }));
   return { issues, truncated: pageInfo.hasNextPage };

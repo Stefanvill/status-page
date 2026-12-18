@@ -23,6 +23,7 @@ function pr(overrides = {}) {
     commits: { nodes: [{ commit: { committedDate: "2026-12-05T00:00:00Z", author: { user: { login: me } } } }] },
     comments: { nodes: [] },
     latestReviews: { nodes: [] },
+    latestOpinionatedReviews: { nodes: [] },
     reviewThreads: { nodes: [] },
     ...overrides,
   };
@@ -34,7 +35,7 @@ test("a PR nobody has touched is not waiting on me", () => {
 
 test("changes requested after my last commit is waiting on me", () => {
   const r = waitingReasons(
-    pr({ latestReviews: { nodes: [{ author: user("axel"), state: "CHANGES_REQUESTED", submittedAt: "2026-12-06T00:00:00Z", url: "u" }] } }),
+    pr({ latestOpinionatedReviews: { nodes: [{ author: user("axel"), state: "CHANGES_REQUESTED", submittedAt: "2026-12-06T00:00:00Z", url: "u" }] } }),
     me,
   );
   assert.equal(r.length, 1);
@@ -43,7 +44,7 @@ test("changes requested after my last commit is waiting on me", () => {
 
 test("changes requested before my newest commit is not waiting on me", () => {
   const r = waitingReasons(
-    pr({ latestReviews: { nodes: [{ author: user("axel"), state: "CHANGES_REQUESTED", submittedAt: "2026-12-04T00:00:00Z", url: "u" }] } }),
+    pr({ latestOpinionatedReviews: { nodes: [{ author: user("axel"), state: "CHANGES_REQUESTED", submittedAt: "2026-12-04T00:00:00Z", url: "u" }] } }),
     me,
   );
   assert.deepEqual(r, []);
@@ -73,8 +74,9 @@ test("new comments count only from humans after my last activity", () => {
 
 test("an approved, non-draft PR is waiting on me to merge", () => {
   const reviews = { nodes: [{ author: user("axel"), state: "APPROVED", submittedAt: "2026-12-06T00:00:00Z", url: "u" }] };
-  assert.match(waitingReasons(pr({ reviewDecision: "APPROVED", latestReviews: reviews }), me)[0].text, /redo att mergas/);
-  assert.deepEqual(waitingReasons(pr({ reviewDecision: "APPROVED", isDraft: true, latestReviews: reviews }), me), []);
+  assert.match(waitingReasons(pr({ reviewDecision: "APPROVED", latestOpinionatedReviews: reviews }), me)[0].text, /redo att mergas/);
+  assert.match(waitingReasons(pr({ reviewDecision: null, latestOpinionatedReviews: reviews }), me)[0].text, /redo att mergas/);
+  assert.deepEqual(waitingReasons(pr({ reviewDecision: "APPROVED", isDraft: true, latestOpinionatedReviews: reviews }), me), []);
 });
 
 test("deleted users (null author) do not crash", () => {
@@ -109,9 +111,9 @@ test("Linear filter: team + state, and people when given", () => {
     team: { key: { eq: "PRA" } },
     state: { name: { eq: "S" } },
   });
-  assert.deepEqual(buildFilter({ teamKey: "PRA", stateName: "S", people: ["c@x.se"] }).or, [
-    { creator: { email: { in: ["c@x.se"] } } },
-    { assignee: { email: { in: ["c@x.se"] } } },
+  assert.deepEqual(buildFilter({ teamKey: "PRA", stateName: "S", people: ["C@x.se"] }).or, [
+    { creator: { email: { eqIgnoreCase: "C@x.se" } } },
+    { assignee: { email: { eqIgnoreCase: "C@x.se" } } },
   ]);
 });
 
@@ -130,6 +132,7 @@ test("fetchLinear maps issues and keeps only GitHub PR attachments", async () =>
               attachments: { nodes: [
                 { title: "PR", url: "https://github.com/o/r/pull/5", sourceType: "github" },
                 { title: "Slack", url: "https://slack.com/x", sourceType: "slack" },
+                { title: "Fake", url: "https://evil.example/?to=github.com/o/r/pull/1", sourceType: "x" },
               ] },
             }],
           },
@@ -227,7 +230,7 @@ test("non-numeric PORT and REFRESH_SECONDS fall back to defaults", () => {
   const { config } = loadConfig({ PORT: "x", REFRESH_SECONDS: "2m", LINEAR_PEOPLE: "Cecilia@Dryft.se" });
   assert.equal(config.port, 3000);
   assert.equal(config.refreshSeconds, 120);
-  assert.deepEqual(config.linear.people, ["cecilia@dryft.se"]);
+  assert.deepEqual(config.linear.people, ["Cecilia@Dryft.se"]);
 });
 
 test("a commit someone else pushed does not count as my answer", () => {
@@ -236,5 +239,5 @@ test("a commit someone else pushed does not count as my answer", () => {
     { commit: { committedDate: "2026-12-08T00:00:00Z", author: { user: { login: "axel" } } } },
   ] };
   const review = { author: user("axel"), state: "CHANGES_REQUESTED", submittedAt: "2026-12-06T00:00:00Z", url: "u" };
-  assert.match(waitingReasons(pr({ commits, latestReviews: { nodes: [review] } }), me)[0].text, /begärde ändringar/);
+  assert.match(waitingReasons(pr({ commits, latestOpinionatedReviews: { nodes: [review] } }), me)[0].text, /begärde ändringar/);
 });

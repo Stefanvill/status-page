@@ -31,10 +31,13 @@ query($q: String!) {
       ... on PullRequest {
         ${PR_FIELDS}
         commits(last: 20) { nodes { commit { committedDate author { user { login } } } } }
-        comments(last: 50) {
+        comments(last: 100) {
           nodes { author { __typename login } createdAt url }
         }
         latestReviews(first: 20) {
+          nodes { author { __typename login } state submittedAt url }
+        }
+        latestOpinionatedReviews(first: 20) {
           nodes { author { __typename login } state submittedAt url }
         }
         reviewThreads(last: 100) {
@@ -109,7 +112,8 @@ function waitingReasons(pr, me) {
 
   const reasons = [];
 
-  const changes = pr.latestReviews.nodes.filter(
+  const opinions = pr.latestOpinionatedReviews.nodes;
+  const changes = opinions.filter(
     (r) => r.state === "CHANGES_REQUESTED" && isOther(r.author, me) && r.submittedAt > myLast,
   );
   for (const r of changes) {
@@ -145,10 +149,11 @@ function waitingReasons(pr, me) {
     });
   }
 
-  const approvals = pr.latestReviews.nodes.filter(
-    (r) => r.state === "APPROVED" && isOther(r.author, me),
-  );
-  if (approvals.length && pr.reviewDecision === "APPROVED" && !pr.isDraft) {
+  const approvals = opinions.filter((r) => r.state === "APPROVED" && isOther(r.author, me));
+  const blocked = opinions.some((r) => r.state === "CHANGES_REQUESTED");
+  // reviewDecision is null when the repo does not require reviews.
+  const approved = pr.reviewDecision === "APPROVED" || (pr.reviewDecision === null && !blocked);
+  if (approvals.length && approved && !pr.isDraft) {
     reasons.push({
       text: `Godkänd av ${approvals.map((r) => r.author.login).join(", ")}, redo att mergas`,
       url: pr.url,

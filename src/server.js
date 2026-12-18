@@ -27,7 +27,7 @@ function loadConfig(env = process.env) {
       apiKey: env.LINEAR_API_KEY || "",
       teamKey: env.LINEAR_TEAM_KEY || "",
       stateName: env.LINEAR_STATE_NAME || "",
-      people: list(env.LINEAR_PEOPLE).map((e) => e.toLowerCase()),
+      people: list(env.LINEAR_PEOPLE),
     },
   };
   const missing = [];
