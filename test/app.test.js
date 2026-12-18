@@ -1,10 +1,10 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { waitingReasons, fetchGithub, approvers } = require("../src/github");
+const { waitingReasons, fetchGithub, approvers, prStatus } = require("../src/github");
 const { buildFilter, fetchLinear } = require("../src/linear");
 const { renderPage, safeUrl, level } = require("../src/render");
 const { authorized, loadConfig, createServer } = require("../src/server");
-const { readBots, parseSentry, parseStandup } = require("../src/bots");
+const { readBots, parseSentry, parseStandup, parsePrVakt } = require("../src/bots");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -373,4 +373,28 @@ test("bots: reads standup, the newest Sentry day and PR-vakt; flags a late or mi
   assert.equal(quiet.title, "2026-12-18");
   assert.deepEqual(quiet.groups[0].items, ["Inga nya ärenden."]);
   assert.deepEqual(parseStandup(JSON.stringify({ generatedAt: "fredag", links: [null, { url: "https://x" }] })).links, [{ text: "https://x", url: "https://x" }]);
+});
+
+test("PR-vakt: live status per PR with failing check names, and the bot's note by PR number", () => {
+  const head = { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { nodes: [
+    { __typename: "CheckRun", name: "tests", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: "https://ci/1" },
+    { __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "SUCCESS" },
+    { __typename: "CheckRun", name: "e2e", status: "IN_PROGRESS", conclusion: null },
+    { __typename: "StatusContext", context: "deploy", state: "ERROR", targetUrl: null },
+  ] } } } }] };
+  const status = prStatus(pr({ number: 986, repository: { nameWithOwner: "o/r" }, head, mergeable: "CONFLICTING", baseRefName: "master" }), me);
+  assert.deepEqual(status.checks.failing.map((f) => f.name), ["tests", "deploy"]);
+  assert.equal(status.checks.running, 1);
+
+  const bot = { id: "prvakt", label: "PR-vakt", maxAgeHours: 76, updatedAt: new Date().toISOString(),
+    ...parsePrVakt("# Senast sett per PR (o/r)\nNot till mig själv.\n- 986 (PRA-125): beröm från katttiger\n- MERGADE: 1205\n") };
+  assert.deepEqual(bot.notes, { 986: "beröm från katttiger" });
+  assert.deepEqual(bot.other, ["MERGADE: 1205"]);
+
+  const html = renderPage({ github: { data: { myOpen: [status] }, fetchedAt: new Date().toISOString() }, linear: {}, bots: { data: [bot] } }, Date.now(), "bot-prvakt");
+  assert.match(html, /href="https:\/\/ci\/1"[^>]*>✕ tests</);
+  assert.match(html, /✕ deploy/);
+  assert.match(html, /Konflikt med master/);
+  assert.match(html, /PR-vakt<\/span> beröm från katttiger/);
+  assert.match(html, /MERGADE: 1205/);
 });

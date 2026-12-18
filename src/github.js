@@ -1,5 +1,5 @@
 // Fetches my open PRs: those where someone else has acted since I last did,
-// and those that are approved but not merged.
+// those that are approved but not merged, and a status line for every one.
 
 const GITHUB_GRAPHQL = "https://api.github.com/graphql";
 
@@ -23,7 +23,25 @@ query($q: String!) {
       ... on PullRequest {
         ${PR_FIELDS}
         mergeable
-        commits(last: 20) { nodes { commit { authoredDate committedDate parents { totalCount } author { user { login } } committer { user { login } } statusCheckRollup { state } } } }
+        mergeStateStatus
+        baseRefName
+        head: commits(last: 1) {
+          nodes {
+            commit {
+              statusCheckRollup {
+                state
+                contexts(first: 100) {
+                  nodes {
+                    __typename
+                    ... on CheckRun { name status conclusion detailsUrl }
+                    ... on StatusContext { context state targetUrl }
+                  }
+                }
+              }
+            }
+          }
+        }
+        commits(last: 20) { nodes { commit { authoredDate committedDate parents { totalCount } author { user { login } } committer { user { login } } } } }
         comments(last: 100) {
           nodes { author { __typename login } createdAt url }
         }
@@ -204,6 +222,45 @@ function approvers(pr, me) {
   return approved ? approvals.map((r) => r.author.login) : [];
 }
 
+const FAILED = new Set(["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
+
+// The checks on the newest commit: overall state, which failed, how many still run.
+function checkSummary(pr) {
+  const rollup = pr.head?.nodes[0]?.commit.statusCheckRollup;
+  if (!rollup) return { state: null, failing: [], running: 0 };
+  const contexts = rollup.contexts?.nodes || [];
+  const failing = [];
+  let running = 0;
+  for (const c of contexts) {
+    if (c.__typename === "CheckRun") {
+      if (c.status !== "COMPLETED") running++;
+      else if (FAILED.has(c.conclusion)) failing.push({ name: c.name, url: c.detailsUrl });
+    } else if (c.__typename === "StatusContext") {
+      if (c.state === "PENDING" || c.state === "EXPECTED") running++;
+      else if (FAILED.has(c.state)) failing.push({ name: c.context, url: c.targetUrl });
+    }
+  }
+  return { state: rollup.state, failing, running };
+}
+
+// Everything PR-vakt needs to say about one of my PRs, read live from GitHub.
+function prStatus(pr, me) {
+  const opinions = pr.latestOpinionatedReviews.nodes;
+  const others = (state) => opinions.filter((r) => r.state === state && isOther(r.author, me)).map((r) => r.author.login);
+  const unresolved = pr.reviewThreads.nodes.filter((t) => !t.isResolved);
+  return {
+    ...summarize(pr),
+    base: pr.baseRefName,
+    checks: checkSummary(pr),
+    mergeable: pr.mergeable, // MERGEABLE | CONFLICTING | UNKNOWN
+    mergeState: pr.mergeStateStatus || null, // CLEAN | BEHIND | BLOCKED | DIRTY | UNSTABLE | ...
+    approvedBy: approvers(pr, me),
+    changesBy: others("CHANGES_REQUESTED"),
+    unresolvedThreads: unresolved.length,
+    waitingOnMe: waitingReasons(pr, me).length > 0,
+  };
+}
+
 async function fetchGithub({ token, login, orgs = [] }, fetchImpl = fetch) {
   const scope = orgs.length ? " " + orgs.map((o) => `org:${o}`).join(" ") : "";
   const base = `is:pr is:open archived:false${scope}`;
@@ -221,16 +278,17 @@ async function fetchGithub({ token, login, orgs = [] }, fetchImpl = fetch) {
       ...summarize(pr),
       approvedBy: approvers(pr, login),
       conflicting: pr.mergeable === "CONFLICTING",
-      checks: pr.commits.nodes.at(-1)?.commit.statusCheckRollup?.state || null,
+      checks: checkSummary(pr).state,
     }))
     .filter((pr) => pr.approvedBy.length || pr.reviewDecision === "APPROVED");
 
   return {
     waitingOnMe,
     approvedNotMerged,
+    myOpen: myOpen.map((pr) => prStatus(pr, login)),
     // The search is capped at 50; say so instead of silently cutting.
     mineTruncated: mine.search.issueCount > mine.search.nodes.length,
   };
 }
 
-module.exports = { fetchGithub, waitingReasons, approvers };
+module.exports = { fetchGithub, waitingReasons, approvers, prStatus };

@@ -5,7 +5,7 @@ En statussida över vad som väntar på mig: mina egna PR:er där någon väntar
 - **Väntar på mitt svar:** mina öppna PR:er där någon begärt ändringar efter min senaste commit eller kommentar, där en olöst tråd har sista ordet från någon annan eller där det kommit nya kommentarer.
 - **Godkända, ej mergade:** mina öppna PR:er som är godkända, med konflikt och CI-status.
 - **Att granska:** Linear-ärenden i `LINEAR_TEAM_KEY` med statusen `LINEAR_STATE_NAME`, valfritt bara de som skapats av eller tilldelats `LINEAR_PEOPLE`.
-- **Bottar** (mindre, under flikarna): det Orca-bottarna Standup, Sentry-förklarare och PR-vakt senast skrev, läst från `BOTS_DIR`. Röd prick om en bott inte körts enligt schemat.
+- **Bottar** (mindre, under flikarna): det Orca-bottarna Standup och Sentry-förklarare senast skrev, läst från `BOTS_DIR`. PR-vakt visar live-status från GitHub för alla mina öppna PR:er (CI med namn på fallerande checks, konflikt, review, olösta trådar) med bottens senaste anteckning under varje PR. Röd prick om en bott inte körts enligt schemat.
 
 Mina commits räknas bara om commit-mejlen är kopplad till mitt GitHub-konto, och med tiden jag skrev eller amendade dem, inte när de pushades.
 

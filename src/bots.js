@@ -50,7 +50,16 @@ function parsePrVakt(text) {
   const [first, ...rest] = text.split("\n");
   const title = first.replace(/^#\s*/, "");
   const prs = lines(rest.filter((line) => line.startsWith("- ")).join("\n"));
-  return { title, groups: [{ heading: null, items: prs }].filter((g) => g.items.length), links: [], at: null };
+  // "986 (PRA-125): note" → notes[986] = "note"; the rest (closed, merged) stays as is.
+  const notes = {};
+  const other = [];
+  for (const line of prs) {
+    const m = /^(\d+)(?:\s*\([^)]*\))?\s*:\s*(.*)$/.exec(line);
+    if (m) notes[m[1]] = m[2];
+    else other.push(line);
+  }
+  const repo = /\(([\w.-]+\/[\w.-]+)\)/.exec(first)?.[1] || null;
+  return { title, groups: [{ heading: null, items: prs }].filter((g) => g.items.length), links: [], at: null, notes, other, repo };
 }
 
 function readBots(dir) {

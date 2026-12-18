@@ -165,6 +165,59 @@ function botPanel(bot, now) {
   return `<main class="bot"><h2>${esc(bot.title)} · uppdaterad ${esc(ago(bot.updatedAt, now))}</h2>${late}${groups || '<p class="empty">Inget att visa.</p>'}${links}</main>`;
 }
 
+// Most urgent first: waiting on me, broken, blocked by review, then the rest.
+function urgency(pr) {
+  return (
+    (pr.waitingOnMe ? 8 : 0) +
+    (pr.checks.failing.length || pr.mergeable === "CONFLICTING" ? 4 : 0) +
+    (pr.changesBy.length ? 2 : 0) +
+    (pr.isDraft ? -1 : 0)
+  );
+}
+
+function prStatusChips(pr) {
+  const c = [];
+  if (pr.waitingOnMe) c.push(`<a class="chip wait" href="?tab=mine">Väntar på dig</a>`);
+  if (pr.checks.failing.length) {
+    for (const f of pr.checks.failing) {
+      c.push(f.url && /^https?:/i.test(f.url) ? `<a class="chip bad" href="${safeUrl(f.url)}" target="_blank" rel="noopener noreferrer">✕ ${esc(f.name)}</a>` : chip(`✕ ${f.name}`, "bad"));
+    }
+  } else if (pr.checks.running) c.push(chip(`CI kör (${pr.checks.running})`, "wait"));
+  else if (pr.checks.state === "SUCCESS") c.push(chip("CI ok", "ok"));
+  if (pr.mergeable === "CONFLICTING") c.push(chip(`Konflikt med ${pr.base}`, "bad"));
+  else if (pr.mergeState === "BEHIND") c.push(chip(`Bakom ${pr.base}`, "wait"));
+  else if (pr.mergeable === "UNKNOWN") c.push(chip("Kollar konflikt"));
+  if (pr.changesBy.length) c.push(chip(`Ändringar: ${pr.changesBy.join(", ")}`, "bad"));
+  else if (pr.approvedBy.length) c.push(chip(`Godkänd av ${pr.approvedBy.join(", ")}`, "ok"));
+  else if (!pr.isDraft) c.push(chip("Väntar på review"));
+  if (pr.unresolvedThreads) c.push(chip(`${pr.unresolvedThreads} olöst${pr.unresolvedThreads === 1 ? "" : "a"} tråd${pr.unresolvedThreads === 1 ? "" : "ar"}`, "wait"));
+  return c.join("");
+}
+
+// PR-vakt: live status of every open PR of mine, with the bot's latest note under it.
+function prVaktPanel(bot, gh, now) {
+  const prs = [...(gh.data?.myOpen || [])].sort((a, b) => urgency(b) - urgency(a));
+  const notes = (!bot.error && bot.notes) || {};
+  const late = !bot.error && botStatus(bot, now) === "bad" ? `<p class="notice bad">PR-vakt har inte körts enligt schemat, senast ${esc(ago(bot.updatedAt, now))}.</p>` : "";
+  const missing = bot.error ? `<p class="notice bad">PR-vakts anteckningar: ${esc(bot.error)}</p>` : "";
+  const ghNote = gh.error ? `<p class="notice bad">Kunde inte hämta från GitHub: ${esc(gh.error)}.</p>` : !gh.fetchedAt ? `<p class="notice">Hämtar…</p>` : "";
+  const rows = prs.map((pr) => {
+    const note = pr.repo === bot.repo ? notes[pr.number] : null;
+    return `<li class="row">
+  <div class="row-main">
+    <div class="row-title">${link(pr.url, pr.title)}</div>
+    <div class="meta">${esc(pr.repo)}#${esc(pr.number)} · ${esc(ago(pr.updatedAt, now))}${pr.isDraft ? " · draft" : ""}</div>
+    ${note ? `<div class="note"><span class="note-label">PR-vakt</span> ${esc(note)}</div>` : ""}
+  </div>
+  <div class="chips">${prStatusChips(pr)}</div>
+</li>`;
+  });
+  const other = !bot.error && bot.other?.length ? `<div class="other">${bot.other.map((o) => `<div>${esc(o)}</div>`).join("")}</div>` : "";
+  const heading = `<h2>Mina öppna PR:er · GitHub ${esc(gh.fetchedAt ? ago(gh.fetchedAt, now) : "–")} · PR-vakt ${esc(bot.updatedAt ? ago(bot.updatedAt, now) : "–")}</h2>`;
+  const list = rows.length ? `<ul class="list">${rows.join("")}</ul>` : gh.fetchedAt ? '<p class="empty">Inga öppna PR:er.</p>' : "";
+  return `<main><div class="pad">${heading}</div>${ghNote}${missing}${late}${list}${other}</main>`;
+}
+
 function favicon(worst) {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="${LEVEL_COLOR[worst]}"/></svg>`;
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
@@ -240,6 +293,11 @@ function renderPage(state, now = Date.now(), activeId = "mine") {
   .bot-group h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 14px 0 6px; font-weight: 600; }
   .bot-items { margin: 0; padding-left: 18px; }
   .bot-items li { margin: 4px 0; }
+  .pad { padding: 8px 18px 0; } .pad h2 { padding: 0; }
+  .note { margin-top: 6px; font-size: 13px; color: var(--text); }
+  .note-label { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; margin-right: 4px; }
+  .other { border-top: 1px solid var(--line); padding: 10px 18px; color: var(--muted); font-size: 12px; }
+  a.chip { text-decoration: none; } a.chip:hover { text-decoration: underline; }
   .bot-links { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 14px; font-size: 13px; }
   .tab { display: flex; flex-direction: column; gap: 2px; padding: 14px 16px; background: var(--card); border: 1px solid var(--line); border-top: 4px solid var(--c); border-radius: 10px; color: var(--text); text-decoration: none; transition: border-color .15s; }
   .tab:hover { border-color: var(--c); border-top-color: var(--c); }
@@ -279,7 +337,7 @@ function renderPage(state, now = Date.now(), activeId = "mine") {
 </header>
 <nav>${nav}</nav>
 ${bots.length ? `<div class="bots"><span class="bots-label">Bottar</span>${botNav}</div>` : ""}
-${activeBot ? botPanel(activeBot, now) : panel(active, now)}
+${activeBot ? (activeBot.id === "prvakt" ? prVaktPanel(activeBot, gh, now) : botPanel(activeBot, now)) : panel(active, now)}
 </div>
 </body>
 </html>`;
