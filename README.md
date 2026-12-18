@@ -2,7 +2,7 @@
 
 En sida som visar vad som väntar på mig: PR:er där jag är begärd som granskare, mina egna PR:er där någon väntar på mitt svar, och Linear-ärenden i en viss status.
 
-- **Väntar på mitt svar:** mina öppna PR:er där någon begärt ändringar efter min senaste commit eller kommentar, där en olöst tråd har sista ordet från någon annan, där det kommit nya kommentarer, eller som är godkända och redo att mergas.
+- **Väntar på mitt svar:** mina öppna PR:er där någon begärt ändringar efter min senaste commit eller kommentar, där en olöst tråd har sista ordet från någon annan, där det kommit nya kommentarer, eller som är godkända och väntar på att mergas.
 - **Jag är begärd som granskare:** öppna PR:er med `review-requested:<GITHUB_LOGIN>`.
 - **Linear:** ärenden i `LINEAR_TEAM_KEY` med statusen `LINEAR_STATE_NAME`, valfritt bara de som skapats av eller tilldelats `LINEAR_PEOPLE`.
 

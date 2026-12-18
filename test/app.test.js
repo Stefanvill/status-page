@@ -74,8 +74,8 @@ test("new comments count only from humans after my last activity", () => {
 
 test("an approved, non-draft PR is waiting on me to merge", () => {
   const reviews = { nodes: [{ author: user("axel"), state: "APPROVED", submittedAt: "2026-12-06T00:00:00Z", url: "u" }] };
-  assert.match(waitingReasons(pr({ reviewDecision: "APPROVED", latestOpinionatedReviews: reviews }), me)[0].text, /redo att mergas/);
-  assert.match(waitingReasons(pr({ reviewDecision: null, latestOpinionatedReviews: reviews }), me)[0].text, /redo att mergas/);
+  assert.match(waitingReasons(pr({ reviewDecision: "APPROVED", latestOpinionatedReviews: reviews }), me)[0].text, /väntar på att mergas/);
+  assert.match(waitingReasons(pr({ reviewDecision: null, latestOpinionatedReviews: reviews }), me)[0].text, /väntar på att mergas/);
   assert.deepEqual(waitingReasons(pr({ reviewDecision: "APPROVED", isDraft: true, latestOpinionatedReviews: reviews }), me), []);
 });
 
@@ -240,4 +240,14 @@ test("a commit someone else pushed does not count as my answer", () => {
   ] };
   const review = { author: user("axel"), state: "CHANGES_REQUESTED", submittedAt: "2026-12-06T00:00:00Z", url: "u" };
   assert.match(waitingReasons(pr({ commits, latestOpinionatedReviews: { nodes: [review] } }), me)[0].text, /begärde ändringar/);
+});
+
+test("a pending review of mine does not hide anything; a comment-only review from someone else shows", () => {
+  const pending = { author: user(me), state: "PENDING", submittedAt: null, url: "p" };
+  const review = { author: user("axel"), state: "CHANGES_REQUESTED", submittedAt: "2026-12-06T00:00:00Z", url: "u" };
+  const r = waitingReasons(pr({ latestReviews: { nodes: [pending] }, latestOpinionatedReviews: { nodes: [review] } }), me);
+  assert.match(r[0].text, /begärde ändringar/);
+
+  const commented = { author: user("boxed"), state: "COMMENTED", submittedAt: "2026-12-06T00:00:00Z", url: "c", body: "Varför?" };
+  assert.equal(waitingReasons(pr({ latestReviews: { nodes: [commented] } }), me)[0].text, "1 ny kommentar från boxed");
 });

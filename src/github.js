@@ -35,7 +35,7 @@ query($q: String!) {
           nodes { author { __typename login } createdAt url }
         }
         latestReviews(first: 20) {
-          nodes { author { __typename login } state submittedAt url }
+          nodes { author { __typename login } state submittedAt url body }
         }
         latestOpinionatedReviews(first: 20) {
           nodes { author { __typename login } state submittedAt url }
@@ -103,12 +103,13 @@ function waitingReasons(pr, me) {
     if (mine(commit.author && commit.author.user)) times.push(commit.committedDate);
   }
   for (const c of pr.comments.nodes) if (mine(c.author)) times.push(c.createdAt);
-  for (const r of pr.latestReviews.nodes) if (mine(r.author)) times.push(r.submittedAt);
+  const reviews = pr.latestReviews.nodes.filter((r) => r.state !== "PENDING" && r.submittedAt);
+  for (const r of reviews) if (mine(r.author)) times.push(r.submittedAt);
   for (const t of pr.reviewThreads.nodes) {
     const last = t.comments.nodes[0];
-    if (last && mine(last.author)) times.push(last.createdAt);
+    if (last && mine(last.author) && last.createdAt) times.push(last.createdAt);
   }
-  const myLast = times.sort().at(-1) || pr.createdAt;
+  const myLast = times.filter(Boolean).sort().at(-1) || pr.createdAt;
 
   const reasons = [];
 
@@ -137,9 +138,12 @@ function waitingReasons(pr, me) {
     });
   }
 
-  const newComments = pr.comments.nodes.filter(
-    (c) => isOther(c.author, me) && c.createdAt > myLast,
-  );
+  const reviewBodies = reviews
+    .filter((r) => r.state === "COMMENTED" && r.body)
+    .map((r) => ({ author: r.author, createdAt: r.submittedAt, url: r.url }));
+  const newComments = [...pr.comments.nodes, ...reviewBodies]
+    .filter((c) => isOther(c.author, me) && c.createdAt > myLast)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   if (newComments.length) {
     const last = newComments.at(-1);
     reasons.push({
@@ -155,7 +159,7 @@ function waitingReasons(pr, me) {
   const approved = pr.reviewDecision === "APPROVED" || (pr.reviewDecision === null && !blocked);
   if (approvals.length && approved && !pr.isDraft) {
     reasons.push({
-      text: `Godkänd av ${approvals.map((r) => r.author.login).join(", ")}, redo att mergas`,
+      text: `Godkänd av ${approvals.map((r) => r.author.login).join(", ")}, väntar på att mergas`,
       url: pr.url,
       at: approvals.map((r) => r.submittedAt).sort().at(-1),
     });
