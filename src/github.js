@@ -30,7 +30,7 @@ query($q: String!) {
     nodes {
       ... on PullRequest {
         ${PR_FIELDS}
-        commits(last: 20) { nodes { commit { authoredDate parents { totalCount } author { user { login } } } } }
+        commits(last: 20) { nodes { commit { authoredDate committedDate parents { totalCount } author { user { login } } committer { user { login } } } } }
         comments(last: 100) {
           nodes { author { __typename login } createdAt url }
         }
@@ -112,7 +112,11 @@ function normalizeTimes(pr) {
   return {
     ...pr,
     createdAt: utc(pr.createdAt),
-    commits: { nodes: pr.commits.nodes.map((n) => ({ commit: { ...n.commit, authoredDate: utc(n.commit.authoredDate) } })) },
+    commits: {
+      nodes: pr.commits.nodes.map((n) => ({
+        commit: { ...n.commit, authoredDate: utc(n.commit.authoredDate), committedDate: utc(n.commit.committedDate) },
+      })),
+    },
     comments: { nodes: fix(pr.comments.nodes, "createdAt") },
     latestReviews: { nodes: fix(pr.latestReviews.nodes, "submittedAt") },
     reviews: { nodes: fix(pr.reviews.nodes, "submittedAt") },
@@ -134,9 +138,12 @@ function waitingReasons(pr, me) {
   const mine = (a) => a && a.login.toLowerCase() === me.toLowerCase();
   const times = [];
   for (const { commit } of pr.commits.nodes) {
-    // authoredDate survives rebases; a merge commit ("Update branch") is not an answer.
+    // A merge commit ("Update branch") is not an answer. committedDate counts only
+    // when I committed (amend, fixup); a rebase by GitHub keeps only authoredDate.
     const isMerge = commit.parents && commit.parents.totalCount > 1;
-    if (!isMerge && mine(commit.author && commit.author.user)) times.push(commit.authoredDate);
+    if (isMerge) continue;
+    if (mine(commit.author && commit.author.user)) times.push(commit.authoredDate);
+    if (mine(commit.committer && commit.committer.user)) times.push(commit.committedDate);
   }
   for (const c of pr.comments.nodes) if (mine(c.author)) times.push(c.createdAt);
   const reviews = pr.latestReviews.nodes.filter((r) => r.state !== "PENDING" && r.submittedAt);

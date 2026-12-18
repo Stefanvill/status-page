@@ -284,3 +284,13 @@ test("a pending thread reply of mine and a bot's last word do not close a thread
   assert.match(r[0].text, /1 olöst tråd/);
   assert.equal(r[0].url, "a");
 });
+
+test("an amended commit counts from when I committed it; GitHub's rebase does not", () => {
+  const review = { author: user("axel"), state: "CHANGES_REQUESTED", submittedAt: "2026-12-06T00:00:00Z", url: "u" };
+  const commit = (committer) => ({ nodes: [{ commit: {
+    authoredDate: "2026-12-05T00:00:00Z", committedDate: "2026-12-07T00:00:00Z",
+    author: { user: { login: me } }, committer: { user: committer },
+  } }] });
+  assert.deepEqual(waitingReasons(pr({ commits: commit({ login: me }), latestOpinionatedReviews: { nodes: [review] } }), me), []);
+  assert.equal(waitingReasons(pr({ commits: commit({ login: "web-flow" }), latestOpinionatedReviews: { nodes: [review] } }), me).length, 1);
+});
