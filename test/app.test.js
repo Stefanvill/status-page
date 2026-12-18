@@ -20,10 +20,11 @@ function pr(overrides = {}) {
     repository: { nameWithOwner: "o/r" },
     author: user(me),
     reviewDecision: null,
-    commits: { nodes: [{ commit: { committedDate: "2026-12-05T00:00:00Z", author: { user: { login: me } } } }] },
+    commits: { nodes: [{ commit: { authoredDate: "2026-12-05T00:00:00Z", author: { user: { login: me } } } }] },
     comments: { nodes: [] },
     latestReviews: { nodes: [] },
     latestOpinionatedReviews: { nodes: [] },
+    reviews: { nodes: [] },
     reviewThreads: { nodes: [] },
     ...overrides,
   };
@@ -235,8 +236,8 @@ test("non-numeric PORT and REFRESH_SECONDS fall back to defaults", () => {
 
 test("a commit someone else pushed does not count as my answer", () => {
   const commits = { nodes: [
-    { commit: { committedDate: "2026-12-05T00:00:00Z", author: { user: { login: me } } } },
-    { commit: { committedDate: "2026-12-08T00:00:00Z", author: { user: { login: "axel" } } } },
+    { commit: { authoredDate: "2026-12-05T00:00:00Z", author: { user: { login: me } } } },
+    { commit: { authoredDate: "2026-12-08T00:00:00Z", author: { user: { login: "axel" } } } },
   ] };
   const review = { author: user("axel"), state: "CHANGES_REQUESTED", submittedAt: "2026-12-06T00:00:00Z", url: "u" };
   assert.match(waitingReasons(pr({ commits, latestOpinionatedReviews: { nodes: [review] } }), me)[0].text, /begärde ändringar/);
@@ -249,19 +250,20 @@ test("a pending review of mine does not hide anything; a comment-only review fro
   assert.match(r[0].text, /begärde ändringar/);
 
   const commented = { author: user("boxed"), state: "COMMENTED", submittedAt: "2026-12-06T00:00:00Z", url: "c", body: "Varför?" };
-  assert.equal(waitingReasons(pr({ latestReviews: { nodes: [commented] } }), me)[0].text, "1 ny kommentar från boxed");
+  const later = { ...commented, submittedAt: "2026-12-06T01:00:00Z", body: "" };
+  assert.equal(waitingReasons(pr({ reviews: { nodes: [commented, later] }, latestReviews: { nodes: [later] } }), me)[0].text, "1 ny kommentar från boxed");
 });
 
 test("commit times with an offset are compared as real times", () => {
   // 10:00+01:00 is 09:00Z, before the 09:30Z review.
-  const commits = { nodes: [{ commit: { committedDate: "2026-12-05T10:00:00+01:00", author: { user: { login: me } } } }] };
+  const commits = { nodes: [{ commit: { authoredDate: "2026-12-05T10:00:00+01:00", author: { user: { login: me } } } }] };
   const review = { author: user("axel"), state: "CHANGES_REQUESTED", submittedAt: "2026-12-05T09:30:00Z", url: "u" };
   assert.match(waitingReasons(pr({ commits, latestOpinionatedReviews: { nodes: [review] } }), me)[0].text, /begärde ändringar/);
 });
 
 test("a merge commit of mine (Update branch) is not an answer; an earlier reply in a thread is", () => {
   const review = { author: user("axel"), state: "CHANGES_REQUESTED", submittedAt: "2026-12-06T00:00:00Z", url: "u" };
-  const merge = { nodes: [{ commit: { committedDate: "2026-12-07T00:00:00Z", parents: { totalCount: 2 }, author: { user: { login: me } } } }] };
+  const merge = { nodes: [{ commit: { authoredDate: "2026-12-07T00:00:00Z", parents: { totalCount: 2 }, author: { user: { login: me } } } }] };
   assert.equal(waitingReasons(pr({ commits: merge, latestOpinionatedReviews: { nodes: [review] } }), me).length, 1);
 
   const comments = { nodes: [{ author: user("axel"), createdAt: "2026-12-06T07:00:00Z", url: "c" }] };
@@ -270,4 +272,15 @@ test("a merge commit of mine (Update branch) is not an answer; an earlier reply 
     { author: user("axel"), createdAt: "2026-12-06T09:00:00Z", url: "b" },
   ] } };
   assert.deepEqual(waitingReasons(pr({ comments, reviewThreads: { nodes: [thread] } }), me), []);
+});
+
+test("a pending thread reply of mine and a bot's last word do not close a thread", () => {
+  const thread = { isResolved: false, comments: { nodes: [
+    { author: user("axel"), createdAt: "2026-12-06T00:00:00Z", url: "a", state: "SUBMITTED" },
+    { author: user(me), createdAt: "2026-12-07T00:00:00Z", url: "b", state: "PENDING" },
+    { author: bot("coderabbit"), createdAt: "2026-12-08T00:00:00Z", url: "c", state: "SUBMITTED" },
+  ] } };
+  const r = waitingReasons(pr({ reviewThreads: { nodes: [thread] } }), me);
+  assert.match(r[0].text, /1 olöst tråd/);
+  assert.equal(r[0].url, "a");
 });

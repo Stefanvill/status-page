@@ -41,11 +41,11 @@ async function fetchLinear({ apiKey, teamKey, stateName, people = [] }, fetchImp
     body: JSON.stringify({ query: QUERY, variables: { filter: buildFilter({ teamKey, stateName, people }) } }),
     signal: AbortSignal.timeout(20_000),
   });
-  if (!res.ok) {
-    throw new Error(`Linear svarade ${res.status}`);
-  }
-  const body = await res.json();
+  const body = await res.json().catch(() => ({}));
   const messages = (body.errors || []).map((e) => e.message).join("; ");
+  if (!res.ok) {
+    throw new Error(`Linear svarade ${res.status}${messages ? `: ${messages}` : ""}`);
+  }
   if (!body.data || !body.data.issues) throw new Error(`Linear: ${messages || "inget svar"}`);
   if (messages) console.error("[linear]", messages);
   const { pageInfo, nodes } = body.data.issues;

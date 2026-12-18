@@ -30,11 +30,14 @@ query($q: String!) {
     nodes {
       ... on PullRequest {
         ${PR_FIELDS}
-        commits(last: 20) { nodes { commit { committedDate parents { totalCount } author { user { login } } } } }
+        commits(last: 20) { nodes { commit { authoredDate parents { totalCount } author { user { login } } } } }
         comments(last: 100) {
           nodes { author { __typename login } createdAt url }
         }
         latestReviews(first: 20) {
+          nodes { author { __typename login } state submittedAt url body }
+        }
+        reviews(last: 50) {
           nodes { author { __typename login } state submittedAt url body }
         }
         latestOpinionatedReviews(first: 20) {
@@ -44,7 +47,7 @@ query($q: String!) {
           nodes {
             isResolved
             comments(last: 10) {
-              nodes { author { __typename login } createdAt url }
+              nodes { author { __typename login } createdAt url state }
             }
           }
         }
@@ -64,10 +67,10 @@ async function graphql(token, query, variables, fetchImpl = fetch) {
     body: JSON.stringify({ query, variables }),
     signal: AbortSignal.timeout(20_000),
   });
+  const body = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(`GitHub svarade ${res.status}`);
+    throw new Error(`GitHub svarade ${res.status}${body.message ? `: ${body.message}` : ""}`);
   }
-  const body = await res.json();
   const messages = (body.errors || []).map((e) => e.message).join("; ");
   // GitHub returns errors for single nodes (e.g. an org with SAML the token is
   // not authorized for) next to the rest of the data; keep that data.
@@ -94,10 +97,14 @@ function summarize(pr) {
   };
 }
 
-// GitHub gives commit dates with the committer's offset (+01:00) and other
+// GitHub gives commit dates with the author's offset (+01:00) and other
 // dates in UTC (Z); as UTC ISO strings they compare correctly as strings.
 function utc(iso) {
   return iso ? new Date(iso).toISOString() : iso;
+}
+
+function humanLast(thread) {
+  return thread.comments.nodes.filter((c) => c.author && c.author.__typename !== "Bot").at(-1);
 }
 
 function normalizeTimes(pr) {
@@ -105,11 +112,18 @@ function normalizeTimes(pr) {
   return {
     ...pr,
     createdAt: utc(pr.createdAt),
-    commits: { nodes: pr.commits.nodes.map((n) => ({ commit: { ...n.commit, committedDate: utc(n.commit.committedDate) } })) },
+    commits: { nodes: pr.commits.nodes.map((n) => ({ commit: { ...n.commit, authoredDate: utc(n.commit.authoredDate) } })) },
     comments: { nodes: fix(pr.comments.nodes, "createdAt") },
     latestReviews: { nodes: fix(pr.latestReviews.nodes, "submittedAt") },
+    reviews: { nodes: fix(pr.reviews.nodes, "submittedAt") },
     latestOpinionatedReviews: { nodes: fix(pr.latestOpinionatedReviews.nodes, "submittedAt") },
-    reviewThreads: { nodes: pr.reviewThreads.nodes.map((t) => ({ ...t, comments: { nodes: fix(t.comments.nodes, "createdAt") } })) },
+    // My unsubmitted (PENDING) comments are visible to my token but not to anyone else.
+    reviewThreads: {
+      nodes: pr.reviewThreads.nodes.map((t) => ({
+        ...t,
+        comments: { nodes: fix(t.comments.nodes.filter((c) => c.state !== "PENDING"), "createdAt") },
+      })),
+    },
   };
 }
 
@@ -120,8 +134,9 @@ function waitingReasons(pr, me) {
   const mine = (a) => a && a.login.toLowerCase() === me.toLowerCase();
   const times = [];
   for (const { commit } of pr.commits.nodes) {
-    const isMerge = commit.parents && commit.parents.totalCount > 1; // e.g. "Update branch"
-    if (!isMerge && mine(commit.author && commit.author.user)) times.push(commit.committedDate);
+    // authoredDate survives rebases; a merge commit ("Update branch") is not an answer.
+    const isMerge = commit.parents && commit.parents.totalCount > 1;
+    if (!isMerge && mine(commit.author && commit.author.user)) times.push(commit.authoredDate);
   }
   for (const c of pr.comments.nodes) if (mine(c.author)) times.push(c.createdAt);
   const reviews = pr.latestReviews.nodes.filter((r) => r.state !== "PENDING" && r.submittedAt);
@@ -143,12 +158,12 @@ function waitingReasons(pr, me) {
 
   const openThreads = pr.reviewThreads.nodes.filter((t) => {
     if (t.isResolved) return false;
-    const last = t.comments.nodes.at(-1);
+    const last = humanLast(t);
     return last && isOther(last.author, me);
   });
   if (openThreads.length) {
     const last = openThreads
-      .map((t) => t.comments.nodes.at(-1))
+      .map(humanLast)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
       .at(-1);
     reasons.push({
@@ -158,7 +173,8 @@ function waitingReasons(pr, me) {
     });
   }
 
-  const reviewBodies = reviews
+  const reviewBodies = pr.reviews.nodes
+    .filter((r) => r.state !== "PENDING" && r.submittedAt)
     .filter((r) => r.state === "COMMENTED" && r.body)
     .map((r) => ({ author: r.author, createdAt: r.submittedAt, url: r.url }));
   const newComments = [...pr.comments.nodes, ...reviewBodies]

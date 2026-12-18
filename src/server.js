@@ -131,9 +131,13 @@ if (require.main === module) {
   const { state, refresh } = createState(config);
   refresh();
   setInterval(refresh, config.refreshSeconds * 1000).unref();
-  createServer(config, state).listen(config.port, () => {
+  const server = createServer(config, state).listen(config.port, () => {
     console.log(`Lyssnar på :${config.port}, hämtar var ${config.refreshSeconds}:e sekund`);
   });
+  // Node as PID 1 in Docker ignores SIGTERM unless handled.
+  for (const signal of ["SIGTERM", "SIGINT"]) {
+    process.on(signal, () => server.close(() => process.exit(0)));
+  }
 }
 
 module.exports = { loadConfig, authorized, createServer, createState };
