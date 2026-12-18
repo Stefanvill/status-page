@@ -165,11 +165,15 @@ function botPanel(bot, now) {
   return `<main class="bot"><h2>${esc(bot.title)} · uppdaterad ${esc(ago(bot.updatedAt, now))}</h2>${late}${groups || '<p class="empty">Inget att visa.</p>'}${links}</main>`;
 }
 
+function ciFailing(pr) {
+  return pr.checks.failing.length > 0 || pr.checks.state === "FAILURE" || pr.checks.state === "ERROR";
+}
+
 // Most urgent first: waiting on me, broken, blocked by review, then the rest.
 function urgency(pr) {
   return (
     (pr.waitingOnMe ? 8 : 0) +
-    (pr.checks.failing.length || pr.mergeable === "CONFLICTING" ? 4 : 0) +
+    (ciFailing(pr) || pr.mergeable === "CONFLICTING" ? 4 : 0) +
     (pr.changesBy.length ? 2 : 0) +
     (pr.isDraft ? -1 : 0)
   );
@@ -180,10 +184,12 @@ function prStatusChips(pr) {
   if (pr.waitingOnMe) c.push(`<a class="chip wait" href="?tab=mine">Väntar på dig</a>`);
   if (pr.checks.failing.length) {
     for (const f of pr.checks.failing) {
-      c.push(f.url && /^https?:/i.test(f.url) ? `<a class="chip bad" href="${safeUrl(f.url)}" target="_blank" rel="noopener noreferrer">✕ ${esc(f.name)}</a>` : chip(`✕ ${f.name}`, "bad"));
+      c.push(safeUrl(f.url) !== "#" ? `<a class="chip bad" href="${safeUrl(f.url)}" target="_blank" rel="noopener noreferrer">✕ ${esc(f.name)}</a>` : chip(`✕ ${f.name}`, "bad"));
     }
-  } else if (pr.checks.running) c.push(chip(`CI kör (${pr.checks.running})`, "wait"));
+  } else if (ciFailing(pr)) c.push(chip("CI fallerar", "bad"));
+  else if (pr.checks.running) c.push(chip(`CI kör (${pr.checks.running})`, "wait"));
   else if (pr.checks.state === "SUCCESS") c.push(chip("CI ok", "ok"));
+  if (pr.checks.awaiting) c.push(chip(`${pr.checks.awaiting} väntar på godkännande`, "wait"));
   if (pr.mergeable === "CONFLICTING") c.push(chip(`Konflikt med ${pr.base}`, "bad"));
   else if (pr.mergeState === "BEHIND") c.push(chip(`Bakom ${pr.base}`, "wait"));
   else if (pr.mergeable === "UNKNOWN") c.push(chip("Kollar konflikt"));
@@ -201,8 +207,12 @@ function prVaktPanel(bot, gh, now) {
   const late = !bot.error && botStatus(bot, now) === "bad" ? `<p class="notice bad">PR-vakt har inte körts enligt schemat, senast ${esc(ago(bot.updatedAt, now))}.</p>` : "";
   const missing = bot.error ? `<p class="notice bad">PR-vakts anteckningar: ${esc(bot.error)}</p>` : "";
   const ghNote = gh.error ? `<p class="notice bad">Kunde inte hämta från GitHub: ${esc(gh.error)}.</p>` : !gh.fetchedAt ? `<p class="notice">Hämtar…</p>` : "";
+  // No repo in the bot's heading: match on number alone.
+  const sameRepo = (pr) => !bot.repo || pr.repo.toLowerCase() === bot.repo.toLowerCase();
+  const shown = new Set();
   const rows = prs.map((pr) => {
-    const note = pr.repo === bot.repo ? notes[pr.number] : null;
+    const note = sameRepo(pr) ? notes[pr.number]?.text : null;
+    if (note) shown.add(String(pr.number));
     return `<li class="row">
   <div class="row-main">
     <div class="row-title">${link(pr.url, pr.title)}</div>
@@ -212,10 +222,13 @@ function prVaktPanel(bot, gh, now) {
   <div class="chips">${prStatusChips(pr)}</div>
 </li>`;
   });
-  const other = !bot.error && bot.other?.length ? `<div class="other">${bot.other.map((o) => `<div>${esc(o)}</div>`).join("")}</div>` : "";
+  const unmatched = Object.entries(notes).filter(([n]) => !shown.has(n)).map(([, v]) => v.line);
+  const otherLines = bot.error ? [] : [...unmatched, ...(bot.other || [])];
+  const other = otherLines.length ? `<div class="other">${otherLines.map((o) => `<div>${esc(o)}</div>`).join("")}</div>` : "";
+  const cut = gh.data?.mineTruncated ? `<p class="notice">Listan är avkortad, det finns fler träffar än som visas.</p>` : "";
   const heading = `<h2>Mina öppna PR:er · GitHub ${esc(gh.fetchedAt ? ago(gh.fetchedAt, now) : "–")} · PR-vakt ${esc(bot.updatedAt ? ago(bot.updatedAt, now) : "–")}</h2>`;
   const list = rows.length ? `<ul class="list">${rows.join("")}</ul>` : gh.fetchedAt ? '<p class="empty">Inga öppna PR:er.</p>' : "";
-  return `<main><div class="pad">${heading}</div>${ghNote}${missing}${late}${list}${other}</main>`;
+  return `<main><div class="pad">${heading}</div>${ghNote}${missing}${late}${cut}${list}${other}</main>`;
 }
 
 function favicon(worst) {

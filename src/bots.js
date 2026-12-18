@@ -47,15 +47,17 @@ function parseSentry(text) {
 function parsePrVakt(text) {
   // The bot rewrites this file on every run: a "# ..." heading, a note to itself,
   // then one "- " line per PR. Only the PR lines are for me.
-  const [first, ...rest] = text.split("\n");
-  const title = first.replace(/^#\s*/, "");
-  const prs = lines(rest.filter((line) => line.startsWith("- ")).join("\n"));
-  // "986 (PRA-125): note" → notes[986] = "note"; the rest (closed, merged) stays as is.
+  const all = text.replace(/^\uFEFF/, "").split("\n");
+  const first = all.find((line) => line.startsWith("#")) || "";
+  const title = first.replace(/^#+\s*/, "");
+  const prs = lines(all.filter((line) => line.startsWith("- ")).join("\n"));
+  // "986 (PRA-125): note" → notes[986] = "note"; other lines (closed, merged) stay as is.
+  // A numbered line about a PR that is no longer open is moved to "other" when rendering.
   const notes = {};
   const other = [];
   for (const line of prs) {
     const m = /^(\d+)(?:\s*\([^)]*\))?\s*:\s*(.*)$/.exec(line);
-    if (m) notes[m[1]] = m[2];
+    if (m) notes[m[1]] = { text: m[2], line };
     else other.push(line);
   }
   const repo = /\(([\w.-]+\/[\w.-]+)\)/.exec(first)?.[1] || null;

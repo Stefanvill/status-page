@@ -387,8 +387,8 @@ test("PR-vakt: live status per PR with failing check names, and the bot's note b
   assert.equal(status.checks.running, 1);
 
   const bot = { id: "prvakt", label: "PR-vakt", maxAgeHours: 76, updatedAt: new Date().toISOString(),
-    ...parsePrVakt("# Senast sett per PR (o/r)\nNot till mig själv.\n- 986 (PRA-125): beröm från katttiger\n- MERGADE: 1205\n") };
-  assert.deepEqual(bot.notes, { 986: "beröm från katttiger" });
+    ...parsePrVakt("\uFEFF\n# Senast sett per PR (O/R)\nNot till mig själv.\n- 986 (PRA-125): beröm från katttiger\n- 1205: mergad igår\n- MERGADE: 1205\n") };
+  assert.equal(bot.notes[986].text, "beröm från katttiger");
   assert.deepEqual(bot.other, ["MERGADE: 1205"]);
 
   const html = renderPage({ github: { data: { myOpen: [status] }, fetchedAt: new Date().toISOString() }, linear: {}, bots: { data: [bot] } }, Date.now(), "bot-prvakt");
@@ -397,4 +397,14 @@ test("PR-vakt: live status per PR with failing check names, and the bot's note b
   assert.match(html, /Konflikt med master/);
   assert.match(html, /PR-vakt<\/span> beröm från katttiger/);
   assert.match(html, /MERGADE: 1205/);
+  assert.match(html, /1205: mergad igår/); // not open any more, so shown below the list
+
+  const red = prStatus(pr({ head: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { nodes: [
+    { __typename: "CheckRun", name: "deploy", status: "WAITING", conclusion: null },
+  ] } } } }] } }), me);
+  assert.equal(red.checks.awaiting, 1);
+  assert.equal(red.checks.running, 0);
+  const redHtml = renderPage({ github: { data: { myOpen: [red] }, fetchedAt: new Date().toISOString() }, linear: {}, bots: { data: [bot] } }, Date.now(), "bot-prvakt");
+  assert.match(redHtml, /chip bad">CI fallerar/);
+  assert.match(redHtml, /1 väntar på godkännande/);
 });

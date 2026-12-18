@@ -227,24 +227,26 @@ const FAILED = new Set(["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_RE
 // The checks on the newest commit: overall state, which failed, how many still run.
 function checkSummary(pr) {
   const rollup = pr.head?.nodes[0]?.commit.statusCheckRollup;
-  if (!rollup) return { state: null, failing: [], running: 0 };
+  if (!rollup) return { state: null, failing: [], running: 0, awaiting: 0 };
   const contexts = rollup.contexts?.nodes || [];
   const failing = [];
   let running = 0;
+  let awaiting = 0; // e.g. a deploy waiting for a manual environment approval
   for (const c of contexts) {
     if (c.__typename === "CheckRun") {
-      if (c.status !== "COMPLETED") running++;
+      if (c.status === "WAITING" || c.status === "PENDING") awaiting++;
+      else if (c.status !== "COMPLETED") running++;
       else if (FAILED.has(c.conclusion)) failing.push({ name: c.name, url: c.detailsUrl });
     } else if (c.__typename === "StatusContext") {
       if (c.state === "PENDING" || c.state === "EXPECTED") running++;
       else if (FAILED.has(c.state)) failing.push({ name: c.context, url: c.targetUrl });
     }
   }
-  return { state: rollup.state, failing, running };
+  return { state: rollup.state, failing, running, awaiting };
 }
 
 // Everything PR-vakt needs to say about one of my PRs, read live from GitHub.
-function prStatus(pr, me) {
+function prStatus(pr, me, reasons = waitingReasons(pr, me)) {
   const opinions = pr.latestOpinionatedReviews.nodes;
   const others = (state) => opinions.filter((r) => r.state === state && isOther(r.author, me)).map((r) => r.author.login);
   const unresolved = pr.reviewThreads.nodes.filter((t) => !t.isResolved);
@@ -257,7 +259,7 @@ function prStatus(pr, me) {
     approvedBy: approvers(pr, me),
     changesBy: others("CHANGES_REQUESTED"),
     unresolvedThreads: unresolved.length,
-    waitingOnMe: waitingReasons(pr, me).length > 0,
+    waitingOnMe: reasons.length > 0,
   };
 }
 
@@ -269,8 +271,9 @@ async function fetchGithub({ token, login, orgs = [] }, fetchImpl = fetch) {
   if (!mine.search) throw new Error("GitHub gav inget sökresultat");
   const myOpen = mine.search.nodes.filter((n) => n && n.number);
 
+  const reasons = new Map(myOpen.map((pr) => [pr, waitingReasons(pr, login)]));
   const waitingOnMe = myOpen
-    .map((pr) => ({ ...summarize(pr), reasons: waitingReasons(pr, login) }))
+    .map((pr) => ({ ...summarize(pr), reasons: reasons.get(pr) }))
     .filter((pr) => pr.reasons.length);
 
   const approvedNotMerged = myOpen
@@ -285,7 +288,7 @@ async function fetchGithub({ token, login, orgs = [] }, fetchImpl = fetch) {
   return {
     waitingOnMe,
     approvedNotMerged,
-    myOpen: myOpen.map((pr) => prStatus(pr, login)),
+    myOpen: myOpen.map((pr) => prStatus(pr, login, reasons.get(pr))),
     // The search is capped at 50; say so instead of silently cutting.
     mineTruncated: mine.search.issueCount > mine.search.nodes.length,
   };
