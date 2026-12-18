@@ -174,7 +174,8 @@ function renderPage(state, now = Date.now(), activeId = "mine") {
   const all = tabs(state, now);
   const bots = (state.bots || {}).data || [];
   const activeBot = bots.find((b) => `bot-${b.id}` === activeId);
-  const active = activeBot ? null : all.find((t) => t.id === activeId) || all[0];
+  const id = activeId === "linear" ? "review" : activeId; // old bookmarks
+  const active = activeBot ? null : all.find((t) => t.id === id) || all[0];
   const worst = all.map((t) => t.level).sort((a, b) => LEVEL_ORDER.indexOf(a) - LEVEL_ORDER.indexOf(b)).at(-1);
   // A PR can be both approved and waiting on me; count it once in the title.
   const ghData = (state.github || {}).data || {};

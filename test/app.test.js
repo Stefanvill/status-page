@@ -4,7 +4,7 @@ const { waitingReasons, fetchGithub, approvers } = require("../src/github");
 const { buildFilter, fetchLinear } = require("../src/linear");
 const { renderPage, safeUrl, level } = require("../src/render");
 const { authorized, loadConfig, createServer } = require("../src/server");
-const { readBots, parseSentry } = require("../src/bots");
+const { readBots, parseSentry, parseStandup } = require("../src/bots");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -369,4 +369,8 @@ test("bots: reads standup, the newest Sentry day and PR-vakt; flags a late or mi
     fs.rmSync(dir, { recursive: true });
   }
   assert.equal(parseSentry("# bara rubrik").title, "Inga körningar");
+  const quiet = parseSentry("## 2026-12-17\n- Gammal\n## 2026-12-18 (fredag)\nInga nya ärenden.");
+  assert.equal(quiet.title, "2026-12-18");
+  assert.deepEqual(quiet.groups[0].items, ["Inga nya ärenden."]);
+  assert.deepEqual(parseStandup(JSON.stringify({ generatedAt: "fredag", links: [null, { url: "https://x" }] })).links, [{ text: "https://x", url: "https://x" }]);
 });

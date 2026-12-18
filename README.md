@@ -1,6 +1,6 @@
 # status-page
 
-En sida som visar vad som väntar på mig: PR:er där jag är begärd som granskare, mina egna PR:er där någon väntar på mitt svar, och Linear-ärenden i en viss status.
+En statussida över vad som väntar på mig: mina egna PR:er där någon väntar på mitt svar eller som är godkända men inte mergade, Linear-ärenden som väntar på min review, och vad mina Orca-bottar senast skrev.
 
 - **Väntar på mitt svar:** mina öppna PR:er där någon begärt ändringar efter min senaste commit eller kommentar, där en olöst tråd har sista ordet från någon annan eller där det kommit nya kommentarer.
 - **Godkända, ej mergade:** mina öppna PR:er som är godkända, med konflikt och CI-status.
