@@ -108,18 +108,10 @@ function tabs(state, now) {
     {
       id: "review",
       label: "Att granska",
-      source: gh,
-      truncated: ghData.reviewTruncated,
-      empty: "Inga PR:er väntar på din granskning.",
-      rows: (ghData.reviewRequested || []).map((pr) => prRow(pr, now)),
-    },
-    {
-      id: "linear",
-      label: "Linear",
       title: state.linearTitle,
       source: lin,
       truncated: lin.data?.truncated,
-      empty: "Inga ärenden i den statusen.",
+      empty: "Inga ärenden väntar på review.",
       rows: (lin.data?.issues || []).map(
         (i) => `<li class="row">
   <div class="row-main">
@@ -154,6 +146,25 @@ function panel(tab, now) {
   return `<main>${heading}${notes.join("")}${list}</main>`;
 }
 
+function botStatus(bot, now) {
+  if (bot.error || !bot.updatedAt) return "bad";
+  return now - Date.parse(bot.updatedAt) > bot.maxAgeHours * 3600e3 ? "bad" : "ok";
+}
+
+function botPanel(bot, now) {
+  if (bot.error) return `<main><p class="notice bad">${esc(bot.label)}: ${esc(bot.error)}</p></main>`;
+  const late = botStatus(bot, now) === "bad" ? `<p class="notice bad">Har inte körts enligt schemat, senast ${esc(ago(bot.updatedAt, now))}.</p>` : "";
+  const groups = bot.groups
+    .map(
+      (g) => `<section class="bot-group">${g.heading ? `<h3>${esc(g.heading)}</h3>` : ""}<ul class="bot-items">${g.items
+        .map((i) => `<li>${esc(i)}</li>`)
+        .join("")}</ul></section>`,
+    )
+    .join("");
+  const links = bot.links.length ? `<div class="bot-links">${bot.links.map((l) => link(l.url, l.text)).join("")}</div>` : "";
+  return `<main class="bot"><h2>${esc(bot.title)} · uppdaterad ${esc(ago(bot.updatedAt, now))}</h2>${late}${groups || '<p class="empty">Inget att visa.</p>'}${links}</main>`;
+}
+
 function favicon(worst) {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="${LEVEL_COLOR[worst]}"/></svg>`;
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
@@ -161,11 +172,13 @@ function favicon(worst) {
 
 function renderPage(state, now = Date.now(), activeId = "mine") {
   const all = tabs(state, now);
-  const active = all.find((t) => t.id === activeId) || all[0];
+  const bots = (state.bots || {}).data || [];
+  const activeBot = bots.find((b) => `bot-${b.id}` === activeId);
+  const active = activeBot ? null : all.find((t) => t.id === activeId) || all[0];
   const worst = all.map((t) => t.level).sort((a, b) => LEVEL_ORDER.indexOf(a) - LEVEL_ORDER.indexOf(b)).at(-1);
   // A PR can be both approved and waiting on me; count it once in the title.
   const ghData = (state.github || {}).data || {};
-  const prUrls = new Set([...(ghData.waitingOnMe || []), ...(ghData.approvedNotMerged || []), ...(ghData.reviewRequested || [])].map((pr) => pr.url));
+  const prUrls = new Set([...(ghData.waitingOnMe || []), ...(ghData.approvedNotMerged || [])].map((pr) => pr.url));
   const total = prUrls.size + ((state.linear || {}).data?.issues || []).length;
   const gh = state.github || {};
   const lin = state.linear || {};
@@ -177,6 +190,13 @@ function renderPage(state, now = Date.now(), activeId = "mine") {
   <span class="tab-label"><span class="dot"></span>${esc(t.label)}</span>
 </a>`,
     )
+    .join("");
+
+  const botNav = bots
+    .map((b) => {
+      const isActive = b === activeBot;
+      return `<a class="bot-tab ${botStatus(b, now)}${isActive ? " active" : ""}" href="?tab=bot-${esc(b.id)}"${isActive ? ' aria-current="page"' : ""}><span class="dot"></span>${esc(b.label)}<span class="bot-age">${esc(b.updatedAt ? ago(b.updatedAt, now) : "–")}</span></a>`;
+    })
     .join("");
 
   return `<!doctype html>
@@ -205,8 +225,21 @@ function renderPage(state, now = Date.now(), activeId = "mine") {
   h1 { font-size: 20px; font-weight: 600; margin: 0; letter-spacing: -.01em; }
   h2 { font-size: 13px; font-weight: 500; color: var(--muted); margin: 0 0 12px; }
   .updated { color: var(--muted); font-size: 12px; }
-  nav { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 20px; }
-  @media (max-width: 640px) { nav { grid-template-columns: repeat(2, 1fr); } }
+  nav { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 12px; }
+  @media (max-width: 640px) { nav { grid-template-columns: 1fr; } }
+  .bots { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 20px; }
+  .bots-label { color: var(--muted); font-size: 12px; margin-right: 4px; }
+  .bot-tab { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--text); font-size: 12px; text-decoration: none; }
+  .bot-tab:hover { text-decoration: none; border-color: var(--muted); }
+  .bot-tab.active { border-color: var(--text); }
+  .bot-tab.ok { --c: var(--green); } .bot-tab.bad { --c: var(--red); }
+  .bot-age { color: var(--muted); }
+  .bot { padding: 16px 18px; }
+  .bot h2 { padding: 0; }
+  .bot-group h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 14px 0 6px; font-weight: 600; }
+  .bot-items { margin: 0; padding-left: 18px; }
+  .bot-items li { margin: 4px 0; }
+  .bot-links { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 14px; font-size: 13px; }
   .tab { display: flex; flex-direction: column; gap: 2px; padding: 14px 16px; background: var(--card); border: 1px solid var(--line); border-top: 4px solid var(--c); border-radius: 10px; color: var(--text); text-decoration: none; transition: border-color .15s; }
   .tab:hover { border-color: var(--c); border-top-color: var(--c); }
   .tab.active { border-color: var(--c); box-shadow: 0 0 0 1px var(--c) inset; }
@@ -244,7 +277,8 @@ function renderPage(state, now = Date.now(), activeId = "mine") {
   <div class="updated">GitHub ${esc(gh.fetchedAt ? ago(gh.fetchedAt, now) : "aldrig hämtat")} · Linear ${esc(lin.fetchedAt ? ago(lin.fetchedAt, now) : "aldrig hämtat")} · uppdateras varje minut</div>
 </header>
 <nav>${nav}</nav>
-${panel(active, now)}
+${bots.length ? `<div class="bots"><span class="bots-label">Bottar</span>${botNav}</div>` : ""}
+${activeBot ? botPanel(activeBot, now) : panel(active, now)}
 </div>
 </body>
 </html>`;

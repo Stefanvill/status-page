@@ -2,6 +2,7 @@ const http = require("node:http");
 const crypto = require("node:crypto");
 const { fetchGithub } = require("./github");
 const { fetchLinear } = require("./linear");
+const { readBots } = require("./bots");
 const { renderPage } = require("./render");
 
 function list(value) {
@@ -23,6 +24,7 @@ function loadConfig(env = process.env) {
       login: env.GITHUB_LOGIN || "",
       orgs: list(env.GITHUB_ORGS),
     },
+    botsDir: env.BOTS_DIR || "/bots",
     linear: {
       apiKey: env.LINEAR_API_KEY || "",
       teamKey: env.LINEAR_TEAM_KEY || "",
@@ -58,6 +60,7 @@ function createState(config) {
     linearTitle: config.linear.stateName,
     github: {},
     linear: {},
+    bots: {},
   };
 
   async function refreshOne(key, fn) {
@@ -78,6 +81,7 @@ function createState(config) {
       await Promise.all([
         refreshOne("github", () => fetchGithub(config.github)),
         refreshOne("linear", () => fetchLinear(config.linear)),
+        refreshOne("bots", async () => readBots(config.botsDir)),
       ]);
     } finally {
       running = false;

@@ -1,5 +1,5 @@
-// Fetches the two GitHub lists: PRs where my review is requested, and my own
-// PRs where someone else has acted since I last did.
+// Fetches my open PRs: those where someone else has acted since I last did,
+// and those that are approved but not merged.
 
 const GITHUB_GRAPHQL = "https://api.github.com/graphql";
 
@@ -14,14 +14,6 @@ const PR_FIELDS = `
   author { login }
   reviewDecision
 `;
-
-const REVIEW_REQUESTED_QUERY = `
-query($q: String!) {
-  search(query: $q, type: ISSUE, first: 100) {
-    issueCount
-    nodes { ... on PullRequest { ${PR_FIELDS} } }
-  }
-}`;
 
 const MY_PRS_QUERY = `
 query($q: String!) {
@@ -216,18 +208,9 @@ async function fetchGithub({ token, login, orgs = [] }, fetchImpl = fetch) {
   const scope = orgs.length ? " " + orgs.map((o) => `org:${o}`).join(" ") : "";
   const base = `is:pr is:open archived:false${scope}`;
 
-  const [requested, mine] = await Promise.all([
-    graphql(token, REVIEW_REQUESTED_QUERY, { q: `${base} review-requested:${login} sort:updated-desc` }, fetchImpl),
-    graphql(token, MY_PRS_QUERY, { q: `${base} author:${login} sort:updated-desc` }, fetchImpl),
-  ]);
-
-  for (const data of [requested, mine]) {
-    if (!data.search) throw new Error("GitHub gav inget sökresultat");
-  }
-  const prs = (search) => search.nodes.filter((n) => n && n.number);
-  const reviewRequested = prs(requested.search).map(summarize);
-  const myOpen = prs(mine.search);
-  const isCut = (search) => search.issueCount > search.nodes.length;
+  const mine = await graphql(token, MY_PRS_QUERY, { q: `${base} author:${login} sort:updated-desc` }, fetchImpl);
+  if (!mine.search) throw new Error("GitHub gav inget sökresultat");
+  const myOpen = mine.search.nodes.filter((n) => n && n.number);
 
   const waitingOnMe = myOpen
     .map((pr) => ({ ...summarize(pr), reasons: waitingReasons(pr, login) }))
@@ -243,12 +226,10 @@ async function fetchGithub({ token, login, orgs = [] }, fetchImpl = fetch) {
     .filter((pr) => pr.approvedBy.length || pr.reviewDecision === "APPROVED");
 
   return {
-    reviewRequested,
     waitingOnMe,
     approvedNotMerged,
-    // Search results are capped (100 / 50); say so instead of silently cutting.
-    reviewTruncated: isCut(requested.search),
-    mineTruncated: isCut(mine.search),
+    // The search is capped at 50; say so instead of silently cutting.
+    mineTruncated: mine.search.issueCount > mine.search.nodes.length,
   };
 }
 

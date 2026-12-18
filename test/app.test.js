@@ -4,6 +4,10 @@ const { waitingReasons, fetchGithub, approvers } = require("../src/github");
 const { buildFilter, fetchLinear } = require("../src/linear");
 const { renderPage, safeUrl, level } = require("../src/render");
 const { authorized, loadConfig, createServer } = require("../src/server");
+const { readBots, parseSentry } = require("../src/bots");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 
 const me = "Stefanvill";
 const user = (login) => ({ __typename: "User", login });
@@ -93,21 +97,24 @@ test("deleted users (null author) do not crash", () => {
   assert.deepEqual(r, []);
 });
 
-test("fetchGithub builds the search queries and splits the lists", async () => {
+test("fetchGithub searches my PRs and splits waiting from approved", async () => {
   const queries = [];
+  const approval = { author: user("axel"), state: "APPROVED", submittedAt: "2026-12-06T00:00:00Z", url: "u" };
   const fakeFetch = async (_url, opts) => {
-    const { variables } = JSON.parse(opts.body);
-    queries.push(variables.q);
-    const isMine = variables.q.includes("author:");
-    const nodes = isMine
-      ? [pr({ number: 2, comments: { nodes: [{ author: user("axel"), createdAt: "2026-12-09T00:00:00Z", url: "c" }] } }), pr({ number: 3 }), {}]
-      : [pr({ number: 9, author: user("axel") }), {}];
-    return { ok: true, json: async () => ({ data: { search: { nodes } } }) };
+    queries.push(JSON.parse(opts.body).variables.q);
+    const nodes = [
+      pr({ number: 2, comments: { nodes: [{ author: user("axel"), createdAt: "2026-12-09T00:00:00Z", url: "c" }] } }),
+      pr({ number: 3 }),
+      pr({ number: 4, reviewDecision: "APPROVED", latestOpinionatedReviews: { nodes: [approval] } }),
+      {},
+    ];
+    return { ok: true, json: async () => ({ data: { search: { issueCount: 4, nodes } } }) };
   };
   const out = await fetchGithub({ token: "t", login: me, orgs: ["Dryft-Technologies"] }, fakeFetch);
-  assert.ok(queries.some((q) => q.includes("review-requested:Stefanvill") && q.includes("org:Dryft-Technologies")));
-  assert.deepEqual(out.reviewRequested.map((p) => p.number), [9]);
+  assert.deepEqual(queries, ["is:pr is:open archived:false org:Dryft-Technologies author:Stefanvill sort:updated-desc"]);
   assert.deepEqual(out.waitingOnMe.map((p) => p.number), [2]);
+  assert.deepEqual(out.approvedNotMerged.map((p) => p.number), [4]);
+  assert.equal(out.mineTruncated, false);
 });
 
 test("fetchGithub surfaces GraphQL errors", async () => {
@@ -158,13 +165,13 @@ test("fetchLinear maps issues and keeps only GitHub PR attachments", async () =>
 
 test("render escapes titles and refuses non-http links", () => {
   const html = renderPage({
-    github: { data: { reviewRequested: [{ repo: "o/r", number: 1, title: "<script>alert(1)</script>", url: "javascript:alert(1)", author: "a", isDraft: false, updatedAt: null }], waitingOnMe: [] }, fetchedAt: "2026-12-01T00:00:00Z" },
+    github: { data: { waitingOnMe: [{ repo: "o/r", number: 1, title: "<script>alert(1)</script>", url: "javascript:alert(1)", author: "a", isDraft: false, updatedAt: null, reasons: [] }] }, fetchedAt: "2026-12-01T00:00:00Z" },
     linear: { error: "Linear svarade 401" },
-  }, Date.now(), "review");
+  }, Date.now(), "mine");
   assert.ok(!html.includes("<script>alert"));
   assert.ok(html.includes("&lt;script&gt;"));
   assert.ok(!html.includes("javascript:"));
-  const linearTab = renderPage({ github: {}, linear: { error: "Linear svarade 401" } }, Date.now(), "linear");
+  const linearTab = renderPage({ github: {}, linear: { error: "Linear svarade 401" } }, Date.now(), "review");
   assert.ok(linearTab.includes("Kunde inte hämta: Linear svarade 401"));
   assert.equal(safeUrl("https://ok"), "https://ok");
 });
@@ -215,14 +222,17 @@ test("my reply in a review thread or my own review counts as answering", () => {
 test("fetchGithub keeps the data when GitHub reports errors for single nodes", async () => {
   const fakeFetch = async () => ({
     ok: true,
-    json: async () => ({ data: { search: { issueCount: 2, nodes: [pr({ number: 7, author: user("axel") }), null] } }, errors: [{ message: "SAML" }] }),
+    json: async () => ({
+      data: { search: { issueCount: 2, nodes: [pr({ number: 7, comments: { nodes: [{ author: user("axel"), createdAt: "2026-12-09T00:00:00Z", url: "c" }] } }), null] } },
+      errors: [{ message: "SAML" }],
+    }),
   });
   const err = console.error;
   console.error = () => {};
   try {
     const out = await fetchGithub({ token: "t", login: me }, fakeFetch);
-    assert.deepEqual(out.reviewRequested.map((p) => p.number), [7]);
-    assert.equal(out.reviewTruncated, false); // the null node was withheld, not cut
+    assert.deepEqual(out.waitingOnMe.map((p) => p.number), [7]);
+    assert.equal(out.mineTruncated, false); // the null node was withheld, not cut
   } finally {
     console.error = err;
   }
@@ -230,9 +240,9 @@ test("fetchGithub keeps the data when GitHub reports errors for single nodes", a
 
 test("a failed refresh still shows the last good rows", () => {
   const html = renderPage({
-    github: { data: { reviewRequested: [{ repo: "o/r", number: 1, title: "Kvar", url: "https://x", author: "a", isDraft: false }], waitingOnMe: [] }, fetchedAt: "2026-12-01T00:00:00Z", error: "GitHub svarade 502" },
+    github: { data: { waitingOnMe: [{ repo: "o/r", number: 1, title: "Kvar", url: "https://x", author: "a", isDraft: false, reasons: [] }] }, fetchedAt: "2026-12-01T00:00:00Z", error: "GitHub svarade 502" },
     linear: {},
-  }, Date.parse("2026-12-01T00:10:00Z"), "review");
+  }, Date.parse("2026-12-01T00:10:00Z"), "mine");
   assert.match(html, /Kunde inte hämta: GitHub svarade 502\. Visar data från 10 min sedan/);
   assert.match(html, /Kvar/);
   assert.match(html, /Linear aldrig hämtat/);
@@ -314,16 +324,49 @@ test("an approval with a written request counts as a new comment", () => {
 test("a failing source turns its tabs and the favicon grey, never green", () => {
   const html = renderPage({ github: { error: "GitHub svarade 401" }, linear: { data: { issues: [] }, fetchedAt: "2026-12-01T00:00:00Z" } });
   assert.match(html, /class="tab unknown active"/);
-  assert.match(html, /class="tab green" href="\?tab=linear"/);
+  assert.match(html, /class="tab green" href="\?tab=review"/);
   assert.ok(html.includes(encodeURIComponent("#9ca3af")));
 });
 
 test("a PR that is both approved and waiting on me counts once in the title", () => {
   const p = { repo: "o/r", number: 1, title: "T", url: "https://github.com/o/r/pull/1", author: me, isDraft: false, updatedAt: null };
   const html = renderPage({
-    github: { data: { waitingOnMe: [{ ...p, reasons: [] }], approvedNotMerged: [{ ...p, approvedBy: [], checks: null }], reviewRequested: [] }, fetchedAt: "2026-12-01T00:00:00Z" },
+    github: { data: { waitingOnMe: [{ ...p, reasons: [] }], approvedNotMerged: [{ ...p, approvedBy: [], checks: null }] }, fetchedAt: "2026-12-01T00:00:00Z" },
     linear: {},
   }, Date.now(), "approved");
   assert.match(html, /<title>\(1\) Status<\/title>/);
   assert.match(html, /chip ok">Godkänd</);
+});
+
+test("bots: reads standup, the newest Sentry day and PR-vakt; flags a late or missing bot", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bots-"));
+  const write = (rel, text) => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  };
+  write("standup/artifact/standup.json", JSON.stringify({
+    dateLabel: "Fredag 18 december", generatedAt: "2026-12-18T08:47:00+01:00",
+    igar: ["Mergade #1205"], idag: ["#745 har ändringar"], hinder: [],
+    links: [{ text: "#1205", url: "https://github.com/o/r/pull/1205" }],
+  }));
+  write("sentry-forklarare/memory/sentry-forklarade.md", "# Rubrik\n\n## 2026-12-17\n- Gammal\n\n## 2026-12-18\n- DRYFT-1: ny\n- DRYFT-2: ny\n");
+  try {
+    const [standup, sentry, prvakt] = readBots(dir);
+    assert.deepEqual(standup.groups.map((g) => g.heading), ["Igår", "Idag"]);
+    assert.equal(standup.updatedAt, "2026-12-18T08:47:00+01:00");
+    assert.equal(sentry.title, "2026-12-18");
+    assert.deepEqual(sentry.groups[0].items, ["DRYFT-1: ny", "DRYFT-2: ny"]);
+    assert.equal(prvakt.error, "Filen finns inte");
+
+    const now = Date.parse("2026-12-18T12:00:00Z");
+    const page = renderPage({ github: {}, linear: {}, bots: { data: [standup, sentry, prvakt] } }, now, "bot-standup");
+    assert.match(page, /Mergade #1205/);
+    assert.match(page, /class="bot-tab ok active"/);
+    assert.match(page, /class="bot-tab bad" href="\?tab=bot-prvakt"/);
+    const late = renderPage({ github: {}, linear: {}, bots: { data: [standup] } }, Date.parse("2026-12-25T12:00:00Z"), "bot-standup");
+    assert.match(late, /Har inte körts enligt schemat/);
+  } finally {
+    fs.rmSync(dir, { recursive: true });
+  }
+  assert.equal(parseSentry("# bara rubrik").title, "Inga körningar");
 });
