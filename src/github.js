@@ -30,7 +30,8 @@ query($q: String!) {
     nodes {
       ... on PullRequest {
         ${PR_FIELDS}
-        commits(last: 20) { nodes { commit { authoredDate committedDate parents { totalCount } author { user { login } } committer { user { login } } } } }
+        mergeable
+        commits(last: 20) { nodes { commit { authoredDate committedDate parents { totalCount } author { user { login } } committer { user { login } } statusCheckRollup { state } } } }
         comments(last: 100) {
           nodes { author { __typename login } createdAt url }
         }
@@ -196,19 +197,17 @@ function waitingReasons(pr, me) {
     });
   }
 
+  return reasons;
+}
+
+// Who has approved my PR, or [] when it is not approved (yet).
+function approvers(pr, me) {
+  const opinions = pr.latestOpinionatedReviews.nodes;
   const approvals = opinions.filter((r) => r.state === "APPROVED" && isOther(r.author, me));
   const blocked = opinions.some((r) => r.state === "CHANGES_REQUESTED" && isOther(r.author, me));
   // reviewDecision is null when the repo does not require reviews.
   const approved = pr.reviewDecision === "APPROVED" || (pr.reviewDecision === null && !blocked);
-  if (approvals.length && approved && !pr.isDraft) {
-    reasons.push({
-      text: `Godkänd av ${approvals.map((r) => r.author.login).join(", ")}, väntar på att mergas`,
-      url: pr.url,
-      at: approvals.map((r) => r.submittedAt).sort().at(-1),
-    });
-  }
-
-  return reasons;
+  return approved ? approvals.map((r) => r.author.login) : [];
 }
 
 async function fetchGithub({ token, login, orgs = [] }, fetchImpl = fetch) {
@@ -232,13 +231,23 @@ async function fetchGithub({ token, login, orgs = [] }, fetchImpl = fetch) {
     .map((pr) => ({ ...summarize(pr), reasons: waitingReasons(pr, login) }))
     .filter((pr) => pr.reasons.length);
 
+  const approvedNotMerged = myOpen
+    .map((pr) => ({
+      ...summarize(pr),
+      approvedBy: approvers(pr, login),
+      conflicting: pr.mergeable === "CONFLICTING",
+      checks: pr.commits.nodes.at(-1)?.commit.statusCheckRollup?.state || null,
+    }))
+    .filter((pr) => pr.approvedBy.length);
+
   return {
     reviewRequested,
     waitingOnMe,
+    approvedNotMerged,
     // Search results are capped (100 / 50); say so instead of silently cutting.
     reviewTruncated: isCut(requested.search),
     mineTruncated: isCut(mine.search),
   };
 }
 
-module.exports = { fetchGithub, waitingReasons };
+module.exports = { fetchGithub, waitingReasons, approvers };

@@ -1,8 +1,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { waitingReasons, fetchGithub } = require("../src/github");
+const { waitingReasons, fetchGithub, approvers } = require("../src/github");
 const { buildFilter, fetchLinear } = require("../src/linear");
-const { renderPage, safeUrl } = require("../src/render");
+const { renderPage, safeUrl, level } = require("../src/render");
 const { authorized, loadConfig, createServer } = require("../src/server");
 
 const me = "Stefanvill";
@@ -73,11 +73,19 @@ test("new comments count only from humans after my last activity", () => {
   assert.deepEqual(waitingReasons(pr({ comments: { nodes: answered } }), me), []);
 });
 
-test("an approved, non-draft PR is waiting on me to merge", () => {
-  const reviews = { nodes: [{ author: user("axel"), state: "APPROVED", submittedAt: "2026-12-06T00:00:00Z", url: "u" }] };
-  assert.match(waitingReasons(pr({ reviewDecision: "APPROVED", latestOpinionatedReviews: reviews }), me)[0].text, /väntar på att mergas/);
-  assert.match(waitingReasons(pr({ reviewDecision: null, latestOpinionatedReviews: reviews }), me)[0].text, /väntar på att mergas/);
-  assert.deepEqual(waitingReasons(pr({ reviewDecision: "APPROVED", isDraft: true, latestOpinionatedReviews: reviews }), me), []);
+test("approvers: approved PRs, also where the repo does not require reviews", () => {
+  const ok = { author: user("axel"), state: "APPROVED", submittedAt: "2026-12-06T00:00:00Z", url: "u" };
+  const no = { author: user("boxed"), state: "CHANGES_REQUESTED", submittedAt: "2026-12-06T00:00:00Z", url: "u" };
+  assert.deepEqual(approvers(pr({ reviewDecision: "APPROVED", latestOpinionatedReviews: { nodes: [ok] } }), me), ["axel"]);
+  assert.deepEqual(approvers(pr({ reviewDecision: null, latestOpinionatedReviews: { nodes: [ok] } }), me), ["axel"]);
+  assert.deepEqual(approvers(pr({ reviewDecision: null, latestOpinionatedReviews: { nodes: [ok, no] } }), me), []);
+  assert.deepEqual(approvers(pr({ reviewDecision: "REVIEW_REQUIRED", latestOpinionatedReviews: { nodes: [ok] } }), me), []);
+  // An approval is a status, not something to answer.
+  assert.deepEqual(waitingReasons(pr({ reviewDecision: "APPROVED", latestOpinionatedReviews: { nodes: [ok] } }), me), []);
+});
+
+test("tab colours: 0 green, 1–3 yellow, 4–7 orange, 8+ red", () => {
+  assert.deepEqual([null, 0, 1, 3, 4, 7, 8].map(level), ["unknown", "green", "yellow", "yellow", "orange", "orange", "red"]);
 });
 
 test("deleted users (null author) do not crash", () => {
@@ -152,11 +160,12 @@ test("render escapes titles and refuses non-http links", () => {
   const html = renderPage({
     github: { data: { reviewRequested: [{ repo: "o/r", number: 1, title: "<script>alert(1)</script>", url: "javascript:alert(1)", author: "a", isDraft: false, updatedAt: null }], waitingOnMe: [] }, fetchedAt: "2026-12-01T00:00:00Z" },
     linear: { error: "Linear svarade 401" },
-  });
+  }, Date.now(), "review");
   assert.ok(!html.includes("<script>alert"));
   assert.ok(html.includes("&lt;script&gt;"));
   assert.ok(!html.includes("javascript:"));
-  assert.ok(html.includes("Kunde inte hämta: Linear svarade 401"));
+  const linearTab = renderPage({ github: {}, linear: { error: "Linear svarade 401" } }, Date.now(), "linear");
+  assert.ok(linearTab.includes("Kunde inte hämta: Linear svarade 401"));
   assert.equal(safeUrl("https://ok"), "https://ok");
 });
 
@@ -187,7 +196,9 @@ test("server: healthz is open, the page needs the password", async () => {
     assert.equal((await fetch(`${base}/`)).status, 401);
     const ok = await fetch(`${base}/`, { headers: { Authorization: "Basic " + Buffer.from("u:pw").toString("base64") } });
     assert.equal(ok.status, 200);
-    assert.match(await ok.text(), /Väntar på mitt svar/);
+    assert.match(await ok.text(), /Väntar på mig/);
+    const approved = await fetch(`${base}/?tab=approved`, { headers: { Authorization: "Basic " + Buffer.from("u:pw").toString("base64") } });
+    assert.match(await approved.text(), /tab unknown active" href="\?tab=approved"/);
   } finally {
     server.close();
   }
@@ -221,10 +232,10 @@ test("a failed refresh still shows the last good rows", () => {
   const html = renderPage({
     github: { data: { reviewRequested: [{ repo: "o/r", number: 1, title: "Kvar", url: "https://x", author: "a", isDraft: false }], waitingOnMe: [] }, fetchedAt: "2026-12-01T00:00:00Z", error: "GitHub svarade 502" },
     linear: {},
-  }, Date.parse("2026-12-01T00:10:00Z"));
+  }, Date.parse("2026-12-01T00:10:00Z"), "review");
   assert.match(html, /Kunde inte hämta: GitHub svarade 502\. Visar data från 10 min sedan/);
   assert.match(html, /Kvar/);
-  assert.match(html, /Linear hämtat aldrig/);
+  assert.match(html, /Linear aldrig hämtat/);
 });
 
 test("non-numeric PORT and REFRESH_SECONDS fall back to defaults", () => {

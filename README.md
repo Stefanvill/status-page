@@ -2,11 +2,14 @@
 
 En sida som visar vad som väntar på mig: PR:er där jag är begärd som granskare, mina egna PR:er där någon väntar på mitt svar, och Linear-ärenden i en viss status.
 
-- **Väntar på mitt svar:** mina öppna PR:er där någon begärt ändringar efter min senaste commit eller kommentar, där en olöst tråd har sista ordet från någon annan, där det kommit nya kommentarer, eller som är godkända och väntar på att mergas.
+- **Väntar på mitt svar:** mina öppna PR:er där någon begärt ändringar efter min senaste commit eller kommentar, där en olöst tråd har sista ordet från någon annan eller där det kommit nya kommentarer.
+- **Godkända, ej mergade:** mina öppna PR:er som är godkända, med konflikt och CI-status.
 - **Jag är begärd som granskare:** öppna PR:er med `review-requested:<GITHUB_LOGIN>`.
 - **Linear:** ärenden i `LINEAR_TEAM_KEY` med statusen `LINEAR_STATE_NAME`, valfritt bara de som skapats av eller tilldelats `LINEAR_PEOPLE`.
 
 Mina commits räknas bara om commit-mejlen är kopplad till mitt GitHub-konto, och med tiden jag skrev eller amendade dem, inte när de pushades.
+
+Varje flik har en färg efter antal: 0 grön, 1–3 gul, 4–7 orange, 8 eller fler röd. Ikonen i webbläsarfliken får den värsta färgen.
 
 Sidan hämtar om var `REFRESH_SECONDS` (minst 30) och laddar om sig själv varje minut. Den kräver lösenord (Basic auth, valfritt användarnamn). `/healthz` är öppen.
 

@@ -26,55 +26,154 @@ function ago(iso, now) {
   return `${d} d sedan`;
 }
 
-function section(title, source, emptyText, rows, now, truncated) {
-  const notes = [];
-  if (source.error) {
-    const stale = source.fetchedAt ? ` Visar data från ${ago(source.fetchedAt, now)}.` : "";
-    notes.push(`<p class="error">Kunde inte hämta: ${esc(source.error)}.${esc(stale)}</p>`);
-  } else if (!source.fetchedAt) {
-    notes.push(`<p class="empty">Hämtar…</p>`);
-  }
-  if (truncated) notes.push(`<p class="empty">Listan är avkortad, det finns fler träffar än som visas.</p>`);
-  let list = "";
-  if (rows.length) list = `<ul>${rows.join("")}</ul>`;
-  else if (source.fetchedAt) list = `<p class="empty">${esc(emptyText)}</p>`;
-  const badge = source.fetchedAt ? String(rows.length) : "?";
-  return `<section><h2>${esc(title)} <span class="count${source.error ? " stale" : ""}">${esc(badge)}</span></h2>${notes.join("")}${list}</section>`;
+// 0 green, 1–3 yellow, 4–7 orange, 8+ red; null (never fetched) grey.
+function level(count) {
+  if (count === null) return "unknown";
+  if (count === 0) return "green";
+  if (count <= 3) return "yellow";
+  if (count <= 7) return "orange";
+  return "red";
 }
 
-function prRow(pr, now, extra = "") {
-  return `<li>
-  <a href="${safeUrl(pr.url)}" target="_blank" rel="noopener noreferrer">${esc(pr.title)}</a>
-  ${pr.isDraft ? '<span class="tag">draft</span>' : ""}
-  <div class="meta">${esc(pr.repo)}#${esc(pr.number)} · ${esc(pr.author)} · uppdaterad ${esc(ago(pr.updatedAt, now))}</div>
-  ${extra}
+const LEVEL_ORDER = ["unknown", "green", "yellow", "orange", "red"];
+const LEVEL_COLOR = { unknown: "#9ca3af", green: "#16a34a", yellow: "#eab308", orange: "#f97316", red: "#dc2626" };
+
+function link(url, text) {
+  return `<a href="${safeUrl(url)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`;
+}
+
+function chip(text, kind = "") {
+  return `<span class="chip ${kind}">${esc(text)}</span>`;
+}
+
+function prRow(pr, now, chips = "", extra = "") {
+  return `<li class="row">
+  <div class="row-main">
+    <div class="row-title">${link(pr.url, pr.title)}</div>
+    <div class="meta">${esc(pr.repo)}#${esc(pr.number)} · ${esc(pr.author)} · ${esc(ago(pr.updatedAt, now))}</div>
+    ${extra}
+  </div>
+  <div class="chips">${pr.isDraft ? chip("Draft") : ""}${chips}</div>
 </li>`;
 }
 
-function renderPage(state, now = Date.now()) {
+const CHECKS = {
+  SUCCESS: ["CI ok", "ok"],
+  FAILURE: ["CI fallerar", "bad"],
+  ERROR: ["CI fallerar", "bad"],
+  PENDING: ["CI kör", "wait"],
+  EXPECTED: ["CI väntar", "wait"],
+};
+
+function tabs(state, now) {
+  const gh = state.github || {};
+  const lin = state.linear || {};
+  const ghData = gh.data || {};
+
+  return [
+    {
+      id: "mine",
+      label: "Väntar på mig",
+      source: gh,
+      truncated: ghData.mineTruncated,
+      empty: "Inget av dina PR:er väntar på dig.",
+      rows: (ghData.waitingOnMe || []).map((pr) =>
+        prRow(
+          pr,
+          now,
+          "",
+          `<ul class="reasons">${pr.reasons
+            .map((r) => `<li>${link(r.url, r.text)} <span class="meta">${esc(ago(r.at, now))}</span></li>`)
+            .join("")}</ul>`,
+        ),
+      ),
+    },
+    {
+      id: "approved",
+      label: "Godkända, ej mergade",
+      source: gh,
+      truncated: ghData.mineTruncated,
+      empty: "Inga godkända PR:er väntar på merge.",
+      rows: (ghData.approvedNotMerged || []).map((pr) => {
+        const check = CHECKS[pr.checks];
+        const chips = [
+          chip(`Godkänd av ${pr.approvedBy.join(", ")}`, "ok"),
+          pr.conflicting ? chip("Konflikt", "bad") : "",
+          check ? chip(check[0], check[1]) : "",
+        ].join("");
+        return prRow(pr, now, chips);
+      }),
+    },
+    {
+      id: "review",
+      label: "Att granska",
+      source: gh,
+      truncated: ghData.reviewTruncated,
+      empty: "Inga PR:er väntar på din granskning.",
+      rows: (ghData.reviewRequested || []).map((pr) => prRow(pr, now)),
+    },
+    {
+      id: "linear",
+      label: "Linear",
+      title: state.linearTitle,
+      source: lin,
+      truncated: lin.data?.truncated,
+      empty: "Inga ärenden i den statusen.",
+      rows: (lin.data?.issues || []).map(
+        (i) => `<li class="row">
+  <div class="row-main">
+    <div class="row-title">${link(i.url, `${i.identifier} ${i.title}`)}</div>
+    <div class="meta">${esc(i.creator || "okänd")}${i.assignee ? ` → ${esc(i.assignee)}` : ""} · ${esc(ago(i.updatedAt, now))}</div>
+    ${i.pullRequests.length ? `<div class="meta">${i.pullRequests.map((p) => link(p.url, p.title || p.url)).join(" · ")}</div>` : ""}
+  </div>
+  <div class="chips">${chip(i.state)}</div>
+</li>`,
+      ),
+    },
+  ].map((t) => {
+    const count = t.source.fetchedAt ? t.rows.length : null;
+    return { ...t, count, level: level(count) };
+  });
+}
+
+function panel(tab, now) {
+  const { source } = tab;
+  const notes = [];
+  if (source.error) {
+    const stale = source.fetchedAt ? ` Visar data från ${ago(source.fetchedAt, now)}.` : "";
+    notes.push(`<p class="notice bad">Kunde inte hämta: ${esc(source.error)}.${esc(stale)}</p>`);
+  } else if (!source.fetchedAt) {
+    notes.push(`<p class="notice">Hämtar…</p>`);
+  }
+  if (tab.truncated) notes.push(`<p class="notice">Listan är avkortad, det finns fler träffar än som visas.</p>`);
+  let list = "";
+  if (tab.rows.length) list = `<ul class="list">${tab.rows.join("")}</ul>`;
+  else if (source.fetchedAt) list = `<p class="empty">${esc(tab.empty)}</p>`;
+  const heading = tab.title ? `<h2>${esc(tab.title)}</h2>` : "";
+  return `<main>${heading}${notes.join("")}${list}</main>`;
+}
+
+function favicon(worst) {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="${LEVEL_COLOR[worst]}"/></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+function renderPage(state, now = Date.now(), activeId = "mine") {
+  const all = tabs(state, now);
+  const active = all.find((t) => t.id === activeId) || all[0];
+  const worst = all.map((t) => t.level).sort((a, b) => LEVEL_ORDER.indexOf(a) - LEVEL_ORDER.indexOf(b)).at(-1);
+  const total = all.reduce((sum, t) => sum + (t.count || 0), 0);
   const gh = state.github || {};
   const lin = state.linear || {};
 
-  const reviewRows = (gh.data?.reviewRequested || []).map((pr) => prRow(pr, now));
-
-  const waitingRows = (gh.data?.waitingOnMe || []).map((pr) =>
-    prRow(
-      pr,
-      now,
-      `<ul class="reasons">${pr.reasons
-        .map((r) => `<li><a href="${safeUrl(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.text)}</a> <span class="meta">${esc(ago(r.at, now))}</span></li>`)
-        .join("")}</ul>`,
-    ),
-  );
-
-  const linearRows = (lin.data?.issues || []).map(
-    (i) => `<li>
-  <a href="${safeUrl(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.identifier)} ${esc(i.title)}</a>
-  <span class="tag">${esc(i.state)}</span>
-  <div class="meta">${esc(i.creator || "okänd")}${i.assignee ? ` → ${esc(i.assignee)}` : ""} · uppdaterad ${esc(ago(i.updatedAt, now))}</div>
-  ${i.pullRequests.length ? `<div class="meta">${i.pullRequests.map((p) => `<a href="${safeUrl(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.title || p.url)}</a>`).join(" · ")}</div>` : ""}
-</li>`,
-  );
+  const nav = all
+    .map(
+      (t) => `<a class="tab ${t.level}${t === active ? " active" : ""}" href="?tab=${t.id}"${t === active ? ' aria-current="page"' : ""}>
+  <span class="tab-count">${t.count === null ? "–" : t.count}</span>
+  <span class="tab-label"><span class="dot"></span>${esc(t.label)}</span>
+</a>`,
+    )
+    .join("");
 
   return `<!doctype html>
 <html lang="sv">
@@ -83,32 +182,67 @@ function renderPage(state, now = Date.now()) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="refresh" content="60">
 <meta name="robots" content="noindex, nofollow">
-<title>Status (${reviewRows.length + waitingRows.length + linearRows.length})</title>
+<link rel="icon" href="${favicon(worst)}">
+<title>(${total}) Status</title>
 <style>
-  :root { color-scheme: light dark; --muted: #6b7280; --accent: #2563eb; --bg2: rgba(127,127,127,.08); }
-  body { font: 15px/1.45 system-ui, sans-serif; max-width: 860px; margin: 2rem auto; padding: 0 1rem; }
-  h1 { font-size: 1.4rem; margin-bottom: .2rem; }
-  h2 { font-size: 1.1rem; margin: 2rem 0 .5rem; }
-  .count { background: var(--accent); color: #fff; border-radius: 999px; padding: 0 .55rem; font-size: .85rem; }
-  ul { list-style: none; padding: 0; margin: 0; }
-  section > ul > li { background: var(--bg2); border-radius: 8px; padding: .6rem .8rem; margin-bottom: .5rem; }
-  a { color: var(--accent); text-decoration: none; }
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9; --card: #fff; --text: #111827; --muted: #6b7280; --line: #e5e7eb; --link: #1d4ed8;
+    --green: ${LEVEL_COLOR.green}; --yellow: ${LEVEL_COLOR.yellow}; --orange: ${LEVEL_COLOR.orange}; --red: ${LEVEL_COLOR.red}; --unknown: ${LEVEL_COLOR.unknown};
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f1115; --card: #171a21; --text: #e5e7eb; --muted: #9ca3af; --line: #262b35; --link: #93b4ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 32px 20px 64px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0; letter-spacing: -.01em; }
+  h2 { font-size: 13px; font-weight: 500; color: var(--muted); margin: 0 0 12px; }
+  .updated { color: var(--muted); font-size: 12px; }
+  nav { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 20px; }
+  @media (max-width: 640px) { nav { grid-template-columns: repeat(2, 1fr); } }
+  .tab { display: flex; flex-direction: column; gap: 2px; padding: 14px 16px; background: var(--card); border: 1px solid var(--line); border-top: 4px solid var(--c); border-radius: 10px; color: var(--text); text-decoration: none; transition: border-color .15s; }
+  .tab:hover { border-color: var(--c); border-top-color: var(--c); }
+  .tab.active { border-color: var(--c); box-shadow: 0 0 0 1px var(--c) inset; }
+  .tab-count { font-size: 28px; font-weight: 650; line-height: 1.1; color: var(--c); font-variant-numeric: tabular-nums; }
+  .tab-label { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--c); flex: none; }
+  .green { --c: var(--green); } .yellow { --c: var(--yellow); } .orange { --c: var(--orange); } .red { --c: var(--red); } .unknown { --c: var(--unknown); }
+  main { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 0; }
+  main h2 { padding: 8px 18px 0; }
+  .list { list-style: none; margin: 0; padding: 0; }
+  .row { display: flex; gap: 16px; justify-content: space-between; align-items: flex-start; padding: 12px 18px; border-top: 1px solid var(--line); }
+  .row:first-child { border-top: 0; }
+  .row-main { min-width: 0; }
+  .row-title a { color: var(--text); font-weight: 500; text-decoration: none; }
+  .row-title a:hover { color: var(--link); }
+  a { color: var(--link); text-decoration: none; }
   a:hover { text-decoration: underline; }
-  .meta, .empty, .updated { color: var(--muted); font-size: .85rem; }
-  .tag { font-size: .75rem; border: 1px solid var(--muted); color: var(--muted); border-radius: 4px; padding: 0 .3rem; margin-left: .3rem; }
-  .reasons { margin-top: .3rem; padding-left: 1rem; list-style: disc; }
-  .error { color: #dc2626; }
-  .count.stale { background: #dc2626; }
+  .meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .reasons { list-style: none; margin: 6px 0 0; padding: 0; font-size: 13px; }
+  .reasons li::before { content: "→ "; color: var(--muted); }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; flex: none; max-width: 45%; }
+  .chip { font-size: 11px; font-weight: 500; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .chip.ok { color: var(--green); border-color: color-mix(in srgb, var(--green) 40%, transparent); }
+  .chip.bad { color: var(--red); border-color: color-mix(in srgb, var(--red) 40%, transparent); }
+  .chip.wait { color: var(--orange); border-color: color-mix(in srgb, var(--orange) 40%, transparent); }
+  .empty { color: var(--muted); padding: 28px 18px; margin: 0; text-align: center; }
+  .notice { margin: 8px 18px; padding: 8px 12px; border-radius: 8px; background: color-mix(in srgb, var(--muted) 10%, transparent); color: var(--muted); font-size: 13px; }
+  .notice.bad { background: color-mix(in srgb, var(--red) 10%, transparent); color: var(--red); }
 </style>
 </head>
 <body>
-<h1>Status</h1>
-<div class="updated">GitHub hämtat ${esc(gh.fetchedAt ? ago(gh.fetchedAt, now) : "aldrig")} · Linear hämtat ${esc(lin.fetchedAt ? ago(lin.fetchedAt, now) : "aldrig")} · laddas om varje minut</div>
-${section("Väntar på mitt svar", gh, "Inget av dina PR:er väntar på dig.", waitingRows, now, gh.data?.mineTruncated)}
-${section("Jag är begärd som granskare", gh, "Inga PR:er väntar på din granskning.", reviewRows, now, gh.data?.reviewTruncated)}
-${section(`Linear: ${state.linearTitle || "väntar på review"}`, lin, "Inga ärenden i den statusen.", linearRows, now, lin.data?.truncated)}
+<div class="wrap">
+<header>
+  <h1>Status</h1>
+  <div class="updated">GitHub ${esc(gh.fetchedAt ? ago(gh.fetchedAt, now) : "aldrig hämtat")} · Linear ${esc(lin.fetchedAt ? ago(lin.fetchedAt, now) : "aldrig hämtat")} · uppdateras varje minut</div>
+</header>
+<nav>${nav}</nav>
+${panel(active, now)}
+</div>
 </body>
 </html>`;
 }
 
-module.exports = { renderPage, esc, safeUrl, ago };
+module.exports = { renderPage, esc, safeUrl, ago, level };

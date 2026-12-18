@@ -91,13 +91,14 @@ const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "no-referrer",
-  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'",
   "Cache-Control": "no-store",
 };
 
 function createServer(config, state) {
   return http.createServer((req, res) => {
-    const path = (req.url || "/").split("?")[0];
+    const url = new URL(req.url || "/", "http://localhost");
+    const path = url.pathname;
 
     if (path === "/healthz") {
       res.writeHead(200, { "Content-Type": "text/plain" });
@@ -118,7 +119,7 @@ function createServer(config, state) {
     }
 
     res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8" });
-    res.end(req.method === "HEAD" ? undefined : renderPage(state));
+    res.end(req.method === "HEAD" ? undefined : renderPage(state, Date.now(), url.searchParams.get("tab")));
   });
 }
 
