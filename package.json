@@ -1,0 +1,12 @@
+{
+  "name": "status-page",
+  "version": "1.0.0",
+  "private": true,
+  "description": "PR:er som väntar på mig och Linear-ärenden som väntar på review, på en sida",
+  "main": "src/server.js",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  }
+}
