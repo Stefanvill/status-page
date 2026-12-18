@@ -185,3 +185,44 @@ test("server: healthz is open, the page needs the password", async () => {
     server.close();
   }
 });
+
+test("my reply in a review thread or my own review counts as answering", () => {
+  const comments = { nodes: [{ author: user("boxed"), createdAt: "2026-12-07T00:00:00Z", url: "c" }] };
+  const myReply = { isResolved: false, comments: { nodes: [{ author: user(me), createdAt: "2026-12-08T00:00:00Z", url: "t" }] } };
+  assert.deepEqual(waitingReasons(pr({ comments, reviewThreads: { nodes: [myReply] } }), me), []);
+  const myReview = { author: user(me), state: "COMMENTED", submittedAt: "2026-12-08T00:00:00Z", url: "r" };
+  assert.deepEqual(waitingReasons(pr({ comments, latestReviews: { nodes: [myReview] } }), me), []);
+});
+
+test("fetchGithub keeps the data when GitHub reports errors for single nodes", async () => {
+  const fakeFetch = async () => ({
+    ok: true,
+    json: async () => ({ data: { search: { issueCount: 2, nodes: [pr({ number: 7, author: user("axel") }), null] } }, errors: [{ message: "SAML" }] }),
+  });
+  const err = console.error;
+  console.error = () => {};
+  try {
+    const out = await fetchGithub({ token: "t", login: me }, fakeFetch);
+    assert.deepEqual(out.reviewRequested.map((p) => p.number), [7]);
+    assert.equal(out.truncated, true);
+  } finally {
+    console.error = err;
+  }
+});
+
+test("a failed refresh still shows the last good rows", () => {
+  const html = renderPage({
+    github: { data: { reviewRequested: [{ repo: "o/r", number: 1, title: "Kvar", url: "https://x", author: "a", isDraft: false }], waitingOnMe: [] }, fetchedAt: "2026-12-01T00:00:00Z", error: "GitHub svarade 502" },
+    linear: {},
+  }, Date.parse("2026-12-01T00:10:00Z"));
+  assert.match(html, /Kunde inte hämta: GitHub svarade 502\. Visar data från 10 min sedan/);
+  assert.match(html, /Kvar/);
+  assert.match(html, /Linear hämtat aldrig/);
+});
+
+test("non-numeric PORT and REFRESH_SECONDS fall back to defaults", () => {
+  const { config } = loadConfig({ PORT: "x", REFRESH_SECONDS: "2m", LINEAR_PEOPLE: "Cecilia@Dryft.se" });
+  assert.equal(config.port, 3000);
+  assert.equal(config.refreshSeconds, 120);
+  assert.deepEqual(config.linear.people, ["cecilia@dryft.se"]);
+});

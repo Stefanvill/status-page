@@ -26,13 +26,20 @@ function ago(iso, now) {
   return `${d} d sedan`;
 }
 
-function section(title, count, error, emptyText, rows) {
-  let body;
-  if (error) body = `<p class="error">Kunde inte hämta: ${esc(error)}</p>`;
-  else if (!rows.length) body = `<p class="empty">${esc(emptyText)}</p>`;
-  else body = `<ul>${rows.join("")}</ul>`;
-  const badge = error ? "!" : String(count);
-  return `<section><h2>${esc(title)} <span class="count">${esc(badge)}</span></h2>${body}</section>`;
+function section(title, source, emptyText, rows, now) {
+  const notes = [];
+  if (source.error) {
+    const stale = source.fetchedAt ? ` Visar data från ${ago(source.fetchedAt, now)}.` : "";
+    notes.push(`<p class="error">Kunde inte hämta: ${esc(source.error)}.${esc(stale)}</p>`);
+  } else if (!source.fetchedAt) {
+    notes.push(`<p class="empty">Hämtar…</p>`);
+  }
+  if (source.data?.truncated) notes.push(`<p class="empty">Listan är avkortad, GitHub gav fler träffar än som visas.</p>`);
+  let list = "";
+  if (rows.length) list = `<ul>${rows.join("")}</ul>`;
+  else if (source.fetchedAt) list = `<p class="empty">${esc(emptyText)}</p>`;
+  const badge = source.fetchedAt ? String(rows.length) : "?";
+  return `<section><h2>${esc(title)} <span class="count${source.error ? " stale" : ""}">${esc(badge)}</span></h2>${notes.join("")}${list}</section>`;
 }
 
 function prRow(pr, now, extra = "") {
@@ -69,8 +76,6 @@ function renderPage(state, now = Date.now()) {
 </li>`,
   );
 
-  const updated = [gh.fetchedAt, lin.fetchedAt].filter(Boolean).sort()[0];
-
   return `<!doctype html>
 <html lang="sv">
 <head>
@@ -93,14 +98,15 @@ function renderPage(state, now = Date.now()) {
   .tag { font-size: .75rem; border: 1px solid var(--muted); color: var(--muted); border-radius: 4px; padding: 0 .3rem; margin-left: .3rem; }
   .reasons { margin-top: .3rem; padding-left: 1rem; list-style: disc; }
   .error { color: #dc2626; }
+  .count.stale { background: #dc2626; }
 </style>
 </head>
 <body>
 <h1>Status</h1>
-<div class="updated">${updated ? `Hämtat ${esc(ago(updated, now))}` : "Hämtar…"} · laddas om varje minut</div>
-${section("Väntar på mitt svar", waitingRows.length, gh.error, "Inget av dina PR:er väntar på dig.", waitingRows)}
-${section("Jag är begärd som granskare", reviewRows.length, gh.error, "Inga PR:er väntar på din granskning.", reviewRows)}
-${section(`Linear: ${state.linearTitle || "väntar på review"}`, linearRows.length, lin.error, "Inga ärenden i den statusen.", linearRows)}
+<div class="updated">GitHub hämtat ${esc(gh.fetchedAt ? ago(gh.fetchedAt, now) : "aldrig")} · Linear hämtat ${esc(lin.fetchedAt ? ago(lin.fetchedAt, now) : "aldrig")} · laddas om varje minut</div>
+${section("Väntar på mitt svar", gh, "Inget av dina PR:er väntar på dig.", waitingRows, now)}
+${section("Jag är begärd som granskare", gh, "Inga PR:er väntar på din granskning.", reviewRows, now)}
+${section(`Linear: ${state.linearTitle || "väntar på review"}`, lin, "Inga ärenden i den statusen.", linearRows, now)}
 </body>
 </html>`;
 }

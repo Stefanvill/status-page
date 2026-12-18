@@ -18,6 +18,7 @@ const PR_FIELDS = `
 const REVIEW_REQUESTED_QUERY = `
 query($q: String!) {
   search(query: $q, type: ISSUE, first: 100) {
+    issueCount
     nodes { ... on PullRequest { ${PR_FIELDS} } }
   }
 }`;
@@ -25,11 +26,12 @@ query($q: String!) {
 const MY_PRS_QUERY = `
 query($q: String!) {
   search(query: $q, type: ISSUE, first: 50) {
+    issueCount
     nodes {
       ... on PullRequest {
         ${PR_FIELDS}
         commits(last: 1) { nodes { commit { committedDate } } }
-        comments(last: 20) {
+        comments(last: 50) {
           nodes { author { __typename login } createdAt url }
         }
         latestReviews(first: 20) {
@@ -57,14 +59,17 @@ async function graphql(token, query, variables, fetchImpl = fetch) {
       "User-Agent": "status-page",
     },
     body: JSON.stringify({ query, variables }),
+    signal: AbortSignal.timeout(20_000),
   });
   if (!res.ok) {
     throw new Error(`GitHub svarade ${res.status}`);
   }
   const body = await res.json();
-  if (body.errors && body.errors.length) {
-    throw new Error(`GitHub: ${body.errors.map((e) => e.message).join("; ")}`);
-  }
+  const messages = (body.errors || []).map((e) => e.message).join("; ");
+  // GitHub returns errors for single nodes (e.g. an org with SAML the token is
+  // not authorized for) next to the rest of the data; keep that data.
+  if (!body.data) throw new Error(`GitHub: ${messages || "inget svar"}`);
+  if (messages) console.error("[github]", messages);
   return body.data;
 }
 
@@ -87,13 +92,18 @@ function summarize(pr) {
 }
 
 // Why a PR of mine is waiting for me, or [] when the ball is not in my court.
-// "Since I last acted" = after my latest commit, comment or thread reply.
+// "Since I last acted" = after my latest commit, comment, review or thread reply.
 function waitingReasons(pr, me) {
   const mine = (a) => a && a.login.toLowerCase() === me.toLowerCase();
   const times = [];
   const lastCommit = pr.commits.nodes[0];
   if (lastCommit) times.push(lastCommit.commit.committedDate);
   for (const c of pr.comments.nodes) if (mine(c.author)) times.push(c.createdAt);
+  for (const r of pr.latestReviews.nodes) if (mine(r.author)) times.push(r.submittedAt);
+  for (const t of pr.reviewThreads.nodes) {
+    const last = t.comments.nodes[0];
+    if (last && mine(last.author)) times.push(last.createdAt);
+  }
   const myLast = times.sort().at(-1) || pr.createdAt;
 
   const reasons = [];
@@ -157,14 +167,20 @@ async function fetchGithub({ token, login, orgs = [] }, fetchImpl = fetch) {
     graphql(token, MY_PRS_QUERY, { q: `${base} author:${login} sort:updated-desc` }, fetchImpl),
   ]);
 
-  const reviewRequested = requested.search.nodes.filter((n) => n && n.number).map(summarize);
+  const prs = (search) => search.nodes.filter((n) => n && n.number);
+  const reviewRequested = prs(requested.search).map(summarize);
+  const myOpen = prs(mine.search);
 
-  const waitingOnMe = mine.search.nodes
-    .filter((n) => n && n.number)
+  const waitingOnMe = myOpen
     .map((pr) => ({ ...summarize(pr), reasons: waitingReasons(pr, login) }))
     .filter((pr) => pr.reasons.length);
 
-  return { reviewRequested, waitingOnMe };
+  return {
+    reviewRequested,
+    waitingOnMe,
+    // Search results are capped (100 / 50); say so instead of silently cutting.
+    truncated: requested.search.issueCount > reviewRequested.length || mine.search.issueCount > myOpen.length,
+  };
 }
 
 module.exports = { fetchGithub, waitingReasons };

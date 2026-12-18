@@ -38,6 +38,7 @@ async function fetchLinear({ apiKey, teamKey, stateName, people = [] }, fetchImp
     method: "POST",
     headers: { Authorization: apiKey, "Content-Type": "application/json" },
     body: JSON.stringify({ query: QUERY, variables: { filter: buildFilter({ teamKey, stateName, people }) } }),
+    signal: AbortSignal.timeout(20_000),
   });
   if (!res.ok) {
     throw new Error(`Linear svarade ${res.status}`);

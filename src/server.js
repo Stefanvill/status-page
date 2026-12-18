@@ -8,11 +8,16 @@ function list(value) {
   return (value || "").split(",").map((s) => s.trim()).filter(Boolean);
 }
 
+function number(value, fallback) {
+  const n = Number(value);
+  return value && Number.isFinite(n) ? n : fallback;
+}
+
 function loadConfig(env = process.env) {
   const config = {
-    port: Number(env.PORT || 3000),
+    port: number(env.PORT, 3000),
     password: env.STATUS_PASSWORD || "",
-    refreshSeconds: Math.max(30, Number(env.REFRESH_SECONDS || 120)),
+    refreshSeconds: Math.max(30, number(env.REFRESH_SECONDS, 120)),
     github: {
       token: env.GITHUB_TOKEN || "",
       login: env.GITHUB_LOGIN || "",
@@ -22,7 +27,7 @@ function loadConfig(env = process.env) {
       apiKey: env.LINEAR_API_KEY || "",
       teamKey: env.LINEAR_TEAM_KEY || "",
       stateName: env.LINEAR_STATE_NAME || "",
-      people: list(env.LINEAR_PEOPLE),
+      people: list(env.LINEAR_PEOPLE).map((e) => e.toLowerCase()),
     },
   };
   const missing = [];
@@ -59,17 +64,24 @@ function createState(config) {
     try {
       state[key] = { data: await fn(), fetchedAt: new Date().toISOString() };
     } catch (err) {
-      // Keep the last good data; show the error instead of an empty list.
+      // Keep the last good data and show it together with the error.
       state[key] = { ...state[key], error: err.message };
       console.error(`[${key}]`, err.message);
     }
   }
 
+  let running = false;
   async function refresh() {
-    await Promise.all([
-      refreshOne("github", () => fetchGithub(config.github)),
-      refreshOne("linear", () => fetchLinear(config.linear)),
-    ]);
+    if (running) return;
+    running = true;
+    try {
+      await Promise.all([
+        refreshOne("github", () => fetchGithub(config.github)),
+        refreshOne("linear", () => fetchLinear(config.linear)),
+      ]);
+    } finally {
+      running = false;
+    }
   }
 
   return { state, refresh };
