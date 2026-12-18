@@ -251,3 +251,23 @@ test("a pending review of mine does not hide anything; a comment-only review fro
   const commented = { author: user("boxed"), state: "COMMENTED", submittedAt: "2026-12-06T00:00:00Z", url: "c", body: "Varför?" };
   assert.equal(waitingReasons(pr({ latestReviews: { nodes: [commented] } }), me)[0].text, "1 ny kommentar från boxed");
 });
+
+test("commit times with an offset are compared as real times", () => {
+  // 10:00+01:00 is 09:00Z, before the 09:30Z review.
+  const commits = { nodes: [{ commit: { committedDate: "2026-12-05T10:00:00+01:00", author: { user: { login: me } } } }] };
+  const review = { author: user("axel"), state: "CHANGES_REQUESTED", submittedAt: "2026-12-05T09:30:00Z", url: "u" };
+  assert.match(waitingReasons(pr({ commits, latestOpinionatedReviews: { nodes: [review] } }), me)[0].text, /begärde ändringar/);
+});
+
+test("a merge commit of mine (Update branch) is not an answer; an earlier reply in a thread is", () => {
+  const review = { author: user("axel"), state: "CHANGES_REQUESTED", submittedAt: "2026-12-06T00:00:00Z", url: "u" };
+  const merge = { nodes: [{ commit: { committedDate: "2026-12-07T00:00:00Z", parents: { totalCount: 2 }, author: { user: { login: me } } } }] };
+  assert.equal(waitingReasons(pr({ commits: merge, latestOpinionatedReviews: { nodes: [review] } }), me).length, 1);
+
+  const comments = { nodes: [{ author: user("axel"), createdAt: "2026-12-06T07:00:00Z", url: "c" }] };
+  const thread = { isResolved: true, comments: { nodes: [
+    { author: user(me), createdAt: "2026-12-06T08:00:00Z", url: "a" },
+    { author: user("axel"), createdAt: "2026-12-06T09:00:00Z", url: "b" },
+  ] } };
+  assert.deepEqual(waitingReasons(pr({ comments, reviewThreads: { nodes: [thread] } }), me), []);
+});

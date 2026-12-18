@@ -30,7 +30,7 @@ query($q: String!) {
     nodes {
       ... on PullRequest {
         ${PR_FIELDS}
-        commits(last: 20) { nodes { commit { committedDate author { user { login } } } } }
+        commits(last: 20) { nodes { commit { committedDate parents { totalCount } author { user { login } } } } }
         comments(last: 100) {
           nodes { author { __typename login } createdAt url }
         }
@@ -43,7 +43,7 @@ query($q: String!) {
         reviewThreads(last: 100) {
           nodes {
             isResolved
-            comments(last: 1) {
+            comments(last: 10) {
               nodes { author { __typename login } createdAt url }
             }
           }
@@ -94,20 +94,40 @@ function summarize(pr) {
   };
 }
 
+// GitHub gives commit dates with the committer's offset (+01:00) and other
+// dates in UTC (Z); as UTC ISO strings they compare correctly as strings.
+function utc(iso) {
+  return iso ? new Date(iso).toISOString() : iso;
+}
+
+function normalizeTimes(pr) {
+  const fix = (nodes, key) => nodes.map((n) => ({ ...n, [key]: utc(n[key]) }));
+  return {
+    ...pr,
+    createdAt: utc(pr.createdAt),
+    commits: { nodes: pr.commits.nodes.map((n) => ({ commit: { ...n.commit, committedDate: utc(n.commit.committedDate) } })) },
+    comments: { nodes: fix(pr.comments.nodes, "createdAt") },
+    latestReviews: { nodes: fix(pr.latestReviews.nodes, "submittedAt") },
+    latestOpinionatedReviews: { nodes: fix(pr.latestOpinionatedReviews.nodes, "submittedAt") },
+    reviewThreads: { nodes: pr.reviewThreads.nodes.map((t) => ({ ...t, comments: { nodes: fix(t.comments.nodes, "createdAt") } })) },
+  };
+}
+
 // Why a PR of mine is waiting for me, or [] when the ball is not in my court.
 // "Since I last acted" = after my latest commit, comment, review or thread reply.
 function waitingReasons(pr, me) {
+  pr = normalizeTimes(pr);
   const mine = (a) => a && a.login.toLowerCase() === me.toLowerCase();
   const times = [];
   for (const { commit } of pr.commits.nodes) {
-    if (mine(commit.author && commit.author.user)) times.push(commit.committedDate);
+    const isMerge = commit.parents && commit.parents.totalCount > 1; // e.g. "Update branch"
+    if (!isMerge && mine(commit.author && commit.author.user)) times.push(commit.committedDate);
   }
   for (const c of pr.comments.nodes) if (mine(c.author)) times.push(c.createdAt);
   const reviews = pr.latestReviews.nodes.filter((r) => r.state !== "PENDING" && r.submittedAt);
   for (const r of reviews) if (mine(r.author)) times.push(r.submittedAt);
   for (const t of pr.reviewThreads.nodes) {
-    const last = t.comments.nodes[0];
-    if (last && mine(last.author) && last.createdAt) times.push(last.createdAt);
+    for (const c of t.comments.nodes) if (mine(c.author)) times.push(c.createdAt);
   }
   const myLast = times.filter(Boolean).sort().at(-1) || pr.createdAt;
 
@@ -123,12 +143,12 @@ function waitingReasons(pr, me) {
 
   const openThreads = pr.reviewThreads.nodes.filter((t) => {
     if (t.isResolved) return false;
-    const last = t.comments.nodes[0];
+    const last = t.comments.nodes.at(-1);
     return last && isOther(last.author, me);
   });
   if (openThreads.length) {
     const last = openThreads
-      .map((t) => t.comments.nodes[0])
+      .map((t) => t.comments.nodes.at(-1))
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
       .at(-1);
     reasons.push({
@@ -154,7 +174,7 @@ function waitingReasons(pr, me) {
   }
 
   const approvals = opinions.filter((r) => r.state === "APPROVED" && isOther(r.author, me));
-  const blocked = opinions.some((r) => r.state === "CHANGES_REQUESTED");
+  const blocked = opinions.some((r) => r.state === "CHANGES_REQUESTED" && isOther(r.author, me));
   // reviewDecision is null when the repo does not require reviews.
   const approved = pr.reviewDecision === "APPROVED" || (pr.reviewDecision === null && !blocked);
   if (approvals.length && approved && !pr.isDraft) {

@@ -45,9 +45,9 @@ async function fetchLinear({ apiKey, teamKey, stateName, people = [] }, fetchImp
     throw new Error(`Linear svarade ${res.status}`);
   }
   const body = await res.json();
-  if (body.errors && body.errors.length) {
-    throw new Error(`Linear: ${body.errors.map((e) => e.message).join("; ")}`);
-  }
+  const messages = (body.errors || []).map((e) => e.message).join("; ");
+  if (!body.data || !body.data.issues) throw new Error(`Linear: ${messages || "inget svar"}`);
+  if (messages) console.error("[linear]", messages);
   const { pageInfo, nodes } = body.data.issues;
   const issues = nodes.map((i) => ({
     identifier: i.identifier,
